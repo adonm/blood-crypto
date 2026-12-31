@@ -460,7 +460,7 @@ pub fn generate_cert_bundle(
     let ca_pub = p256_public_key_uncompressed(ca_key)
     let ca_serial = make_serial_bytes(mut rng)
     let ca_ski = sha256_first_20(ca_pub)
-    let ca_dn = der_name_cn(issuer_cn, if issuer_org.is_empty() { .None } else { .Some(issuer_org) })
+    let ca_dn = der_name_cn(issuer_cn, if issuer_org.is_empty() { .None } else { .Some(issuer_org.clone()) })
     let sig_alg = der_seq(oid_ecdsa_sha256())
 
     let not_before = now_epoch_secs - 300i64
