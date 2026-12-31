@@ -20,6 +20,7 @@ pub enum CaError {
 }
 
 /// Deterministic pure SplitMix64 byte generator used when generating local CA material.
+@derive(Copy)
 priv struct SeedRng {
     state: u64,
 }
@@ -99,7 +100,11 @@ priv fn sign_leaf_pem(
 
 /// Generates a fresh pure-Blood P-256 local Root CA and SNI leaf certificates for localhost,
 /// host.docker.internal, and host.containers.internal.
-pub fn generate_local_ca(seed: u64, now_epoch_ms: i64) -> LocalCaBundle fails { CaError } {
+pub fn generate_local_ca(
+    seed: u64,
+    now_epoch_ms: i64,
+    common_name: str = "blood Local Root CA",
+) -> LocalCaBundle fails { CaError } {
     let rng = SeedRng.new(seed)
     let ca_key = make_valid_p256_scalar(mut rng)
     let ca_serial = make_serial(mut rng)
@@ -111,7 +116,7 @@ pub fn generate_local_ca(seed: u64, now_epoch_ms: i64) -> LocalCaBundle fails { 
         not_after: std.time.Timestamp { ns: (now_secs + ten_years_secs) * 1_000_000_000i64 },
     }
     let ca_auth = tls.CertAuthority {
-        common_name: "blood Local Root CA",
+        common_name: common_name.clone(),
         key: ca_key,
         serial: ca_serial,
         validity,
@@ -200,26 +205,25 @@ priv fn build_tls_identities(bundle: LocalCaBundle) -> Vec<tls.ServerIdentity> f
     ids
 }
 
-/// Builds a TLS server with ALPN ["h2", "http/1.1"] for multi-protocol HTTPS servers.
-pub fn build_mux_tls_server(bundle: LocalCaBundle) -> tls.TlsServer fails { CaError } {
+/// Builds a TLS server from `bundle` with the requested ALPN protocol list.
+pub fn build_tls_server(bundle: LocalCaBundle, alpn: Vec<str> = []) -> tls.TlsServer fails { CaError } {
     let ids = build_tls_identities(bundle)?
     let cfg = tls.ServerConfig {
         identities: move ids,
         fallback: .Some(0u64),
-        alpn: ["http/1.1", "h2"],
+        alpn: alpn.clone(),
     }
     tls.TlsServer.from_config(move cfg) catch { e => fail CaError.ServerConfig("server: $e") }
 }
 
-/// Builds a TLS server with no HTTP ALPN restriction for PostgreSQL/TCP wire-protocol TLS upgrade.
+/// Builds a TLS server with ALPN ["http/1.1", "h2"] for multi-protocol HTTPS servers.
+pub fn build_mux_tls_server(bundle: LocalCaBundle) -> tls.TlsServer fails { CaError } {
+    build_tls_server(bundle, ["http/1.1", "h2"])?
+}
+
+/// Builds a TLS server with no HTTP ALPN restriction for wire-protocol TLS upgrades (e.g. PostgreSQL).
 pub fn build_pg_tls_server(bundle: LocalCaBundle) -> tls.TlsServer fails { CaError } {
-    let ids = build_tls_identities(bundle)?
-    let cfg = tls.ServerConfig {
-        identities: move ids,
-        fallback: .Some(0u64),
-        alpn: [],
-    }
-    tls.TlsServer.from_config(move cfg) catch { e => fail CaError.ServerConfig("server: $e") }
+    build_tls_server(bundle, [])?
 }
 
 /// Writes the local CA PEM file to path so managed containers can mount it read-only.

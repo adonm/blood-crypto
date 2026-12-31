@@ -321,15 +321,15 @@ pub fn der_bit_string(bytes: [u8]) -> Vec<u8> {
     der_wrap(0x03u8, raw)
 }
 
-@derive(Copy)
-priv struct DerTlv {
-    priv tag: u8,
-    priv val_start: u64,
-    priv val_end: u64,
-    priv next_pos: u64,
+@derive(Copy, Eq, Show)
+pub struct DerTlv {
+    pub tag: u8,
+    pub val_start: u64,
+    pub val_end: u64,
+    pub next_pos: u64,
 }
 
-priv fn der_read_tlv(data: [u8], pos: u64) -> Option<DerTlv> {
+pub fn der_read_tlv(data: [u8], pos: u64) -> Option<DerTlv> {
     if pos + 2u64 > data.len() {
         return .None
     }
@@ -367,7 +367,7 @@ priv fn der_read_tlv(data: [u8], pos: u64) -> Option<DerTlv> {
     })
 }
 
-priv fn der_read_nonneg_int(data: [u8], pos: u64) -> Option<(std.bigint.BigInt, u64)> {
+pub fn der_read_nonneg_int(data: [u8], pos: u64) -> Option<(std.bigint.BigInt, u64)> {
     let .Some(tlv) = der_read_tlv(data, pos) else { return .None }
     if tlv.tag != 0x02u8 || tlv.val_end <= tlv.val_start {
         return .None
@@ -394,7 +394,7 @@ priv fn der_encode_spki(alg_id: [u8], key_bytes: [u8]) -> Vec<u8> {
     der_wrap(0x30u8, raw)
 }
 
-priv fn der_parse_spki_bit_string(der: [u8], expected_alg_id: [u8]) -> Option<Vec<u8>> {
+pub fn der_parse_spki_bit_string(der: [u8], expected_alg_id: [u8]) -> Option<Vec<u8>> {
     let .Some(outer) = der_read_tlv(der, 0u64) else { return .None }
     if outer.tag != 0x30u8 || outer.next_pos != der.len() {
         return .None
