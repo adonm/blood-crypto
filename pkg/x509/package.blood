@@ -3,6 +3,9 @@ Package {
     name: "x509"
     version: "0.2.0"
     caps: []
-    deps: [Dep { name: "asym", caps: [] }]
+    deps: [
+        Dep { name: "asym", caps: [] }
+        Dep { name: "web_crypto", caps: [] }
+    ]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

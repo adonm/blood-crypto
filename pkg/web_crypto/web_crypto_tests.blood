@@ -141,3 +141,41 @@ test "ML-DSA-44 keygen, sign, verify, and tamper rejection" {
     let .Ok(invalid) = try wc_mldsa_verify("ML-DSA-44", pk, ctx, b"tampered", sig) else { assert(false); return }
     assert(!invalid)
 }
+
+test "AES-CBC/CTR/KW/GCM-fallback, KMAC/KT, Ed448/X448, RSA, Hybrid-KEM, and DER round-trips" {
+    let rng = test_seeded_rng(41u8)
+    let key24 = Vec.filled(24, 0x5Au8); let iv16 = Vec.filled(16, 0x22u8); let msg = b"refactor round-trip verification payload!"
+    let .Ok(cbc) = try wc_aes_cbc_encrypt(key24, iv16, msg) else { assert(false); return }
+    assert((try wc_aes_cbc_decrypt(key24, iv16, cbc)).ok() == .Some(wc_slice_vec(msg, 0, msg.len)))
+    let .Ok(ctr) = try wc_aes_ctr_crypt(key24, iv16, 64, msg) else { assert(false); return }
+    assert((try wc_aes_ctr_crypt(key24, iv16, 64, ctr)).ok() == .Some(wc_slice_vec(msg, 0, msg.len)))
+    let .Ok(gcm) = try wc_aes_gcm_encrypt(key24, iv16, b"aad", msg, 96) else { assert(false); return }
+    assert((try wc_aes_gcm_decrypt(key24, iv16, b"aad", gcm, 96)).ok() == .Some(wc_slice_vec(msg, 0, msg.len)))
+    let .Ok(kw) = try wc_aes_kw_wrap(key24, iv16) else { assert(false); return }
+    assert((try wc_aes_kw_unwrap(key24, kw)).ok() == .Some(iv16))
+    assert(wc_kmac(128, b"k", msg, b"c", 256).len() == 32u64)
+    assert((try wc_kangarootwelve(128, msg, b"c", 32)).ok() is .Some(v) && v.len() == 32u64)
+    let seed57 = rng.random_vec(57)
+    let .Ok(ed448_pub) = try der_okp_derive_public("Ed448", seed57) else { assert(false); return }
+    let .Ok(ed448_sig) = try wc_ed448_sign(seed57, b"ctx", msg) else { assert(false); return }
+    assert((try wc_ed448_verify(ed448_pub, b"ctx", msg, ed448_sig)).ok() == .Some(true))
+    assert((try wc_x448(rng.random_vec(56), rng.random_vec(56))).ok() is .Some(v) && v.len() == 56u64)
+    let .Ok((d1, p1)) = try wc_ec_generate_keypair(mut rng, "P-256") else { assert(false); return }
+    let .Ok((d2, p2)) = try wc_ec_generate_keypair(mut rng, "P-256") else { assert(false); return }
+    assert((try wc_ecdh_derive("P-256", d1, p2)).ok() == (try wc_ecdh_derive("P-256", d2, p1)).ok())
+    assert((try der_decode_ec_spki("P-256", (try der_encode_ec_spki("P-256", p1)).ok() ?? [])).ok() == .Some(p1.clone()))
+    assert((try der_decode_ec_pkcs8("P-256", (try der_encode_ec_pkcs8("P-256", d1, p1)).ok() ?? [])).ok() == .Some((d1.clone(), p1.clone())))
+    let .Ok(rk) = try wc_rsa_generate_key(mut rng, 512, [0x01u8, 0x00u8, 0x01u8]) else { assert(false); return }
+    let .Ok(s1) = try wc_rsa_pkcs1_sign(rk, "SHA-256", msg) else { assert(false); return }
+    assert(wc_rsa_pkcs1_verify(rk, "SHA-256", s1, msg))
+    let .Ok(s2) = try wc_rsa_pss_sign(mut rng, rk, "SHA-256", 20, msg) else { assert(false); return }
+    assert(wc_rsa_pss_verify(rk, "SHA-256", 20, s2, msg))
+    let .Ok(ct) = try wc_rsa_oaep_encrypt(mut rng, rk, "SHA-1", b"lbl", b"secret") else { assert(false); return }
+    assert((try wc_rsa_oaep_decrypt(rk, "SHA-1", b"lbl", ct)).ok() == .Some(wc_slice_vec(b"secret", 0, 6)))
+    assert((try der_decode_rsa_spki(der_encode_rsa_spki(rk))).ok() is .Some(pk) && pk.n == rk.n)
+    assert((try der_decode_rsa_pkcs8(der_encode_rsa_pkcs8(rk))).ok() is .Some(sk) && sk.d == rk.d)
+    let hseed = rng.random_vec(32)
+    let .Ok(hek) = try wc_hybrid_kem_public_from_seed("MLKEM768-X25519", hseed) else { assert(false); return }
+    let .Ok((hct, hss1)) = try wc_hybrid_kem_encapsulate(mut rng, "MLKEM768-X25519", hek) else { assert(false); return }
+    assert((try wc_hybrid_kem_decapsulate("MLKEM768-X25519", hseed, hct)).ok() == .Some(hss1))
+}

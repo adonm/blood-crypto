@@ -3,4 +3,5 @@ Package {
     name: "asym"
     version: "0.2.0"
     caps: []
+    deps: [Dep { name: "web_crypto", caps: [] }]
 }

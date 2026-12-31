@@ -1,36 +1,29 @@
-/// Internal deterministic PRNG and formatting helpers for x509.
+/// Deterministic PRNG and formatting helpers for x509.
 namespace x509
 
-/// SplitMix64 PRNG for deterministic certificate generation in tests and emulators.
 @derive(Copy, Eq, Show)
-pub struct Rng64 {
-    pub state: u64,
-}
+pub struct Rng64 { pub state: u64 }
 
 pub fn Rng64.new(seed: u64) -> Rng64 {
-    let s = if seed == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { seed }
-    Rng64 { state: s }
+    Rng64 { state: if seed == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { seed } }
 }
 
 @overflow(wrap)
 pub fn Rng64.next_u64(mut rng: Rng64) -> u64 {
     rng.state = rng.state + 0x9E37_79B9_7F4A_7C15u64
-    let z: u64 = rng.state
-    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    let z = (rng.state ^ (rng.state >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
     z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
     z ^ (z >> 31u64)
 }
 
 pub fn Rng64.fill_bytes(mut rng: Rng64, mut out: [u8]) {
     let i: u64 = 0u64
-    let n = out.len()
-    while i < n {
+    while i < out.len() {
         let v = rng.next_u64()
         let j: u64 = 0u64
-        while j < 8u64 && i < n {
+        while j < 8u64 && i < out.len() {
             out[i] = ((v >> (j * 8u64)) & 0xFFu64).to_u8()
-            i += 1u64
-            j += 1u64
+            i += 1u64; j += 1u64
         }
     }
 }
@@ -47,9 +40,5 @@ priv fn push_2d(mut b: std.bytes.Bytes, v: u64) {
 }
 
 priv fn parse_u64_opt(s: str) -> Option<u64> {
-    let v = std.num.parse_u64(s.trim()) catch {
-        std.Malformed => return .None,
-        std.Overflow => return .None,
-    }
-    .Some(v)
+    (try std.num.parse_u64(s.trim())).ok()
 }
