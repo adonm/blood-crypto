@@ -823,7 +823,7 @@ pub fn ecdsa_verify(
 // RSA (RSA_2048, RSA_3072, RSA_4096) with CRT Signing, PKCS#1 v1.5 & PSS
 // ============================================================================
 
-priv const RSA_PUB_EXP: u64 = 65537u64
+pub const RSA_PUB_EXP: u64 = 65537u64
 
 // Verified primes with leading bits >= sqrt(2)*2^(half-1) and gcd(p - 1, 65537) == 1
 // so every distinct pair (p, q) produces an exact 2048-, 3072-, or 4096-bit modulus.
@@ -885,7 +885,7 @@ priv fn rsa_mod_bits_for_spec(key_spec: str) -> Option<u64> {
     }
 }
 
-priv fn rsa_prime_pair_from_seed(key_spec: str, seed: [u8]) -> (std.bigint.BigInt, std.bigint.BigInt) {
+pub fn rsa_prime_pair_from_seed(key_spec: str, seed: [u8]) -> (std.bigint.BigInt, std.bigint.BigInt) {
     let h = std.crypto.sha256(seed)
     let pick: u64 = ((h[0u64].to_u64() << 8u64) | h[1u64].to_u64()) % 15u64
     let i_idx: u64 = 0u64
@@ -946,7 +946,7 @@ priv fn rsa_parse_spki_der(der: [u8]) -> Option<(std.bigint.BigInt, std.bigint.B
     .Some((n, e))
 }
 
-priv fn rsa_crt_sign(
+pub fn rsa_crt_sign(
     m: std.bigint.BigInt,
     p: std.bigint.BigInt,
     q: std.bigint.BigInt,
@@ -985,7 +985,7 @@ priv fn pkcs1_digest_info_prefix(kind: HashKind) -> Vec<u8> {
     }
 }
 
-priv fn emsa_pkcs1_v1_5_encode(kind: HashKind, m_hash: [u8], k: u64) -> Option<Vec<u8>> {
+pub fn emsa_pkcs1_v1_5_encode(kind: HashKind, m_hash: [u8], k: u64) -> Option<Vec<u8>> {
     let prefix = pkcs1_digest_info_prefix(kind)
     let t_len = prefix.len() + m_hash.len()
     if k < t_len + 11u64 {
@@ -1348,4 +1348,49 @@ pub fn p256_ecdsa_verify_der(pub_uncompressed: [u8], message: [u8], sig_der: [u8
     let sum = ec_add(curve, p1, p2)
     let .Some((px, _py)) = ec_to_affine(curve, sum) else { return false }
     bigint_mod_norm(px, curve.n) == r
+}
+
+// ============================================================================
+// JWS RS256 / JWKS helpers
+// ============================================================================
+
+pub const RSA_2048_MOD_BITS: u64 = 2048u64
+pub const RSA_2048_MOD_BYTES: u64 = 256u64
+
+/// Signs `message` with RSASSA-PKCS1-v1_5 SHA-256 (JWS RS256) using a deterministic RSA-2048 keypair.
+pub fn rsa_sign_rs256(seed: [u8], message: [u8]) -> Vec<u8> {
+    let m_hash = array32_to_vec(std.crypto.sha256(message))
+    let .Some(em) = emsa_pkcs1_v1_5_encode(.Sha256, m_hash, RSA_2048_MOD_BYTES) else { return [] }
+    let (p, q) = rsa_prime_pair_from_seed("RSA_2048", seed)
+    let .Some(sig_int) = rsa_crt_sign(bigint_from_be_bytes(em), p, q) else { return [] }
+    bigint_to_be_bytes(sig_int, RSA_2048_MOD_BYTES)
+}
+
+/// Verifies an RSASSA-PKCS1-v1_5 SHA-256 (JWS RS256) signature against raw RSA-2048 (n, e).
+pub fn rsa_verify_rs256(
+    n: std.bigint.BigInt,
+    e: std.bigint.BigInt,
+    message: [u8],
+    sig_bytes: [u8],
+) -> bool {
+    if n.bit_len() != RSA_2048_MOD_BITS || !e.is_pos() || sig_bytes.len() != RSA_2048_MOD_BYTES {
+        return false
+    }
+    let s_int = bigint_from_be_bytes(sig_bytes)
+    if !(s_int.cmp(n) is .Less) {
+        return false
+    }
+    let em_int = bigint_mod_pow(s_int, e, n)
+    let em = bigint_to_be_bytes(em_int, RSA_2048_MOD_BYTES)
+    let m_hash = array32_to_vec(std.crypto.sha256(message))
+    let .Some(expected) = emsa_pkcs1_v1_5_encode(.Sha256, m_hash, RSA_2048_MOD_BYTES) else { return false }
+    std.crypto.ct_eq(em, expected)
+}
+
+/// Derives the unsigned big-endian RSA-2048 public key (n, e) bytes from a signing seed (for JWKS).
+pub fn rsa_public_jwk_bytes(seed: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let (p, q) = rsa_prime_pair_from_seed("RSA_2048", seed)
+    let n = p.mul(q)
+    let e = std.bigint.BigInt.from_u64(RSA_PUB_EXP)
+    (bigint_to_be_bytes(n, RSA_2048_MOD_BYTES), bigint_to_be_bytes(e, 0u64))
 }

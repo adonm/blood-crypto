@@ -27,3 +27,16 @@ test "bigint, ECDSA P-256, and RSA-2048 sign/verify" {
     assert rsa_verify("RSA_2048", r_pub, "RSASSA_PSS_SHA_256", "RAW", msg, pss)
     assert !rsa_verify("RSA_2048", r_pub, "RSASSA_PSS_SHA_256", "RAW", bad, pss)
 }
+
+test "RS256 and JWKS helpers" {
+    let seed = std.bytes.of_str("01234567890123456789012345678901")
+    let msg = std.bytes.of_str("jws payload")
+    let sig = rsa_sign_rs256(seed, msg)
+    assert sig.len() == 256u64
+    let (n_bytes, e_bytes) = rsa_public_jwk_bytes(seed)
+    assert n_bytes.len() == 256u64 && !e_bytes.is_empty()
+    let n = bigint_from_be_bytes(n_bytes)
+    let e = bigint_from_be_bytes(e_bytes)
+    assert rsa_verify_rs256(n, e, msg, sig)
+    assert !rsa_verify_rs256(n, e, std.bytes.of_str("tampered"), sig)
+}
