@@ -1,0 +1,6 @@
+/// Pure-Blood asymmetric cryptography: bigint modular math, DER, ECDSA, and RSA signing/verification.
+Package {
+    name: "asym"
+    version: "0.1.0"
+    caps: []
+}

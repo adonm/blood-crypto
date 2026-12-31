@@ -1,0 +1,45 @@
+namespace x509
+
+test "p256 ecdsa sign and verify self-check" {
+    let rng = Rng64.new(777u64)
+    let priv_key = rng.next_bytes(32u64)
+    priv_key[0u64] = 0u8
+    priv_key[31u64] = priv_key[31u64] | 1u8
+    let pub_key = p256_public_key_uncompressed(priv_key)
+    assert pub_key.len() == 65u64
+    assert pub_key[0u64] == 0x04u8
+    let msg = std.bytes.of_str("blood-crypto X.509v3 TBSCertificate verification payload")
+    let sig = p256_ecdsa_sign_der(priv_key, msg)
+    assert !sig.is_empty()
+    assert p256_ecdsa_verify_der(pub_key, msg, sig)
+    let bad_msg = std.bytes.of_str("blood-crypto X.509v3 TBSCertificate verification payloaX")
+    assert !p256_ecdsa_verify_der(pub_key, bad_msg, sig)
+}
+
+test "x509 bundle, PEM, PKCS8, parse cert/key, match, and PBES2 export" {
+    let rng = Rng64.new(3099u64)
+    let bundle = generate_cert_bundle(mut rng, "imported.example.com", ["imported.example.com", "api.imported.example.com"], "EC_prime256v1", 1_767_052_800i64)
+    assert bundle.leaf_pem.contains("-----BEGIN CERTIFICATE-----")
+    assert bundle.ca_pem.contains("-----BEGIN CERTIFICATE-----")
+    assert bundle.leaf_key_pem.contains("-----BEGIN PRIVATE KEY-----")
+
+    let .Some(leaf) = parse_x509_cert_pem(bundle.leaf_pem) else { assert false; return }
+    assert leaf.domain_name == "imported.example.com"
+    assert leaf.key_algorithm == "EC_prime256v1"
+    assert leaf.sans.contains("api.imported.example.com")
+
+    let .Some(ca) = parse_x509_cert_pem(bundle.ca_pem) else { assert false; return }
+    assert ca.domain_name == "Blood Issuing CA"
+
+    let .Some(key) = parse_private_key_pem(bundle.leaf_key_pem) else { assert false; return }
+    assert cert_and_key_match(leaf, key)
+
+    let other = generate_cert_bundle(mut rng, "other.example.com", ["other.example.com"], "EC_prime256v1", 1_767_052_800i64)
+    let .Some(other_key) = parse_private_key_pem(other.leaf_key_pem) else { assert false; return }
+    assert !cert_and_key_match(leaf, other_key)
+
+    let .Some((_, der)) = pem_decode_first(bundle.leaf_key_pem) else { assert false; return }
+    let .Some(enc_pem) = encrypt_pkcs8_pem(mut rng, der, std.bytes.of_str("test-passphrase")) else { assert false; return }
+    assert enc_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    assert pem_decode_first(enc_pem) is .Some(_)
+}

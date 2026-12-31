@@ -1,0 +1,26 @@
+/// Internal helpers shared by asym modules.
+namespace asym
+
+priv fn array32_to_vec(arr: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..32u64 {
+        out.push(arr[i])
+    }
+    out
+}
+
+priv fn array64_to_vec(arr: [u8; 64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..64u64 {
+        out.push(arr[i])
+    }
+    out
+}
+
+/// Normalizes a bigint modulo m into [0, m - 1].
+priv fn bigint_mod_norm(a: std.bigint.BigInt, m: std.bigint.BigInt) -> std.bigint.BigInt {
+    let r = a.rem(m) catch {
+        std.DivByZero => return std.bigint.BigInt.zero()
+    }
+    if r.is_neg() { r.add(m) } else { r }
+}

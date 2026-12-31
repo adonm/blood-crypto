@@ -1,0 +1,7 @@
+/// Pure-Blood X.509v3 certificate issuance, PEM/PKCS#8 encoding, and certificate/key parsing.
+Package {
+    name: "x509"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "asym", caps: [] }]
+}
