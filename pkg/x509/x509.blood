@@ -36,17 +36,6 @@ priv const OID_PBKDF2: [u8; 9] = [0x2Au8, 0x86u8, 0x48u8, 0x86u8, 0xF7u8, 0x0Du8
 priv const OID_HMAC_SHA256: [u8; 8] = [0x2Au8, 0x86u8, 0x48u8, 0x86u8, 0xF7u8, 0x0Du8, 0x02u8, 0x09u8]
 priv const OID_AES256_CBC: [u8; 9] = [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x01u8, 0x2Au8]
 
-priv fn der_rdn(oid: [u8], value: str) -> Vec<u8> {
-    web_crypto.der_tlv(0x31u8, web_crypto.der_sequence([web_crypto.der_oid(oid), web_crypto.der_tlv(0x0Cu8, std.bytes.of_str(value))]))
-}
-
-priv fn der_name_cn(cn: str, org_opt: Option<str>) -> Vec<u8> {
-    let parts: Vec<Vec<u8>> = []
-    if org_opt is .Some(org) { parts.push(der_rdn([0x55u8, 0x04u8, 0x0Au8], org)) }
-    parts.push(der_rdn([0x55u8, 0x04u8, 0x03u8], cn))
-    web_crypto.der_sequence(parts)
-}
-
 priv fn der_extension(oid: [u8], critical: bool, value_der: Vec<u8>) -> Vec<u8> {
     let parts: Vec<Vec<u8>> = [web_crypto.der_oid(oid)]
     if critical { parts.push([0x01u8, 0x01u8, 0xFFu8]) }
@@ -386,13 +375,8 @@ pub fn parse_x509_cert_der(der: [u8]) -> ParsedX509Cert fails { X509Error } {
     let issuer_content = x509_read_tag(mut tcur, 0x30u8)?
     let issuer_der = web_crypto.der_tlv(0x30u8, issuer_content)
     let issuer_name = X509Name.parse_der(issuer_der)?
-    let vcur = x509_enter(mut tcur, 0x30u8)?
-    let nb_el = x509_read_elem(mut vcur)?
-    let na_el = x509_read_elem(mut vcur)?
-    if !vcur.at_end() { fail X509Error.TrailingData }
-    let nb = Asn1Time.parse_der(nb_el.tag(), nb_el.content())?
-    let na = Asn1Time.parse_der(na_el.tag(), na_el.content())?
-    let validity = Validity.parse_der(nb, na)?
+    let validity_der = web_crypto.der_tlv(0x30u8, x509_read_tag(mut tcur, 0x30u8)?)
+    let validity = Validity.parse_seq(validity_der)?
     let subject_content = x509_read_tag(mut tcur, 0x30u8)?
     let subject_der = web_crypto.der_tlv(0x30u8, subject_content)
     let subject_name = X509Name.parse_der(subject_der)?
@@ -443,12 +427,17 @@ pub fn parse_x509_cert(pem_text: str) -> ParsedX509Cert fails { X509Error } {
 @derive(Eq, Show)
 pub struct ParsedPrivateKey { pub key_family: str, pub key_fingerprint: Vec<u8>, pub pkcs8_der: Vec<u8> }
 
-priv fn parse_rsa_priv_der(der: [u8]) -> Vec<u8> fails { X509Error } {
+priv fn open_versioned_der_sequence(der: [u8], max_version: u8) -> web_crypto.DerCursor fails { X509Error } {
     let cur = web_crypto.DerCursor.from_bytes(der)
     let scur = x509_enter(mut cur, 0x30u8)?
     if !cur.at_end() { fail X509Error.TrailingData }
     let ver = x509_nonneg_int(x509_read_elem(mut scur)?)?
-    if ver.len() > 1u64 || ver[0u64] > 1u8 { fail X509Error.InvalidPrivateKey }
+    if ver.len() > 1u64 || ver[0u64] > max_version { fail X509Error.InvalidPrivateKey }
+    scur
+}
+
+priv fn parse_rsa_priv_der(der: [u8]) -> Vec<u8> fails { X509Error } {
+    let scur = open_versioned_der_sequence(der, 1u8)?
     let n = x509_nonneg_int(x509_read_elem(mut scur)?)?
     let e = x509_nonneg_int(x509_read_elem(mut scur)?)?
     let d = x509_nonneg_int(x509_read_elem(mut scur)?)?
@@ -534,11 +523,7 @@ pub fn parse_private_key(pem_text: str) -> ParsedPrivateKey fails { X509Error } 
         return ParsedPrivateKey { key_family: "EC", key_fingerprint: fp, pkcs8_der: pkcs8 }
     }
     if label == "PRIVATE KEY" {
-        let cur = web_crypto.DerCursor.from_bytes(der)
-        let scur = x509_enter(mut cur, 0x30u8)?
-        if !cur.at_end() { fail X509Error.TrailingData }
-        let ver = x509_nonneg_int(x509_read_elem(mut scur)?)?
-        if ver.len() > 1u64 || ver[0u64] > 1u8 { fail X509Error.InvalidPrivateKey }
+        let scur = open_versioned_der_sequence(der, 1u8)?
         let acur = x509_enter(mut scur, 0x30u8)?
         let alg_oid = x509_read_tag(mut acur, 0x06u8)?
         let inner = x509_read_tag(mut scur, 0x04u8)?

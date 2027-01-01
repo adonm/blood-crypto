@@ -8,21 +8,6 @@ priv fn hash_kind_to_alg(kind: HashKind) -> web_crypto.HashAlgorithm {
     match kind { .Sha256 => .Sha256, .Sha384 => .Sha384, .Sha512 => .Sha512 }
 }
 
-priv fn alg_hash_kind(alg: web_crypto.HashAlgorithm) -> Option<HashKind> {
-    match alg {
-        .Sha256 => .Some(.Sha256),
-        .Sha384 => .Some(.Sha384),
-        .Sha512 => .Some(.Sha512),
-        _ => .None,
-    }
-}
-
-priv fn hash_kind_for_alg(alg: str) -> Option<HashKind> {
-    let .Ok(parsed) = try web_crypto.Algorithm.parse(alg) else { return .None }
-    let .Some(h) = parsed.hash() else { return .None }
-    alg_hash_kind(h)
-}
-
 priv fn message_digest(kind: web_crypto.HashAlgorithm, message_type: str, message: [u8]) -> Option<Vec<u8>> {
     if message_type == "DIGEST" {
         if message.len() != kind.byte_len() { return .None }
