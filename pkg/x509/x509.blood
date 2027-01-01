@@ -36,9 +36,12 @@ priv const OID_PBKDF2: [u8; 9] = [0x2Au8, 0x86u8, 0x48u8, 0x86u8, 0xF7u8, 0x0Du8
 priv const OID_HMAC_SHA256: [u8; 8] = [0x2Au8, 0x86u8, 0x48u8, 0x86u8, 0xF7u8, 0x0Du8, 0x02u8, 0x09u8]
 priv const OID_AES256_CBC: [u8; 9] = [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x01u8, 0x2Au8]
 
-priv fn der_extension(oid: [u8], critical: bool, value_der: Vec<u8>) -> Vec<u8> {
+@derive(Copy)
+priv enum ExtCriticality { Critical, NonCritical }
+
+priv fn der_extension(oid: [u8], criticality: ExtCriticality, value_der: Vec<u8>) -> Vec<u8> {
     let parts: Vec<Vec<u8>> = [web_crypto.der_oid(oid)]
-    if critical { parts.push([0x01u8, 0x01u8, 0xFFu8]) }
+    if criticality is .Critical { parts.push([0x01u8, 0x01u8, 0xFFu8]) }
     parts.push(web_crypto.der_octet_string(value_der))
     web_crypto.der_sequence(parts)
 }
@@ -178,9 +181,9 @@ pub fn generate_cert_bundle(
     let sig_alg = web_crypto.der_sequence([web_crypto.der_oid(OID_ECDSA_SHA256)])
 
     let ca_exts: Vec<Vec<u8>> = [
-        der_extension([0x55u8, 0x1Du8, 0x13u8], true, web_crypto.der_sequence([[0x01u8, 0x01u8, 0xFFu8]])),
-        der_extension([0x55u8, 0x1Du8, 0x0Fu8], true, der_bit_string_unused([0x06u8], 1u8)),
-        der_extension([0x55u8, 0x1Du8, 0x0Eu8], false, web_crypto.der_octet_string(ca_ski)),
+        der_extension([0x55u8, 0x1Du8, 0x13u8], .Critical, web_crypto.der_sequence([[0x01u8, 0x01u8, 0xFFu8]])),
+        der_extension([0x55u8, 0x1Du8, 0x0Fu8], .Critical, der_bit_string_unused([0x06u8], 1u8)),
+        der_extension([0x55u8, 0x1Du8, 0x0Eu8], .NonCritical, web_crypto.der_octet_string(ca_ski)),
     ]
     let ca_pem = sign_x509_pem(ca_serial, sig_alg, ca_dn, not_before, ca_not_after, ca_dn, der_spki_p256(ca_pub), ca_exts, ca_key)
 
@@ -206,15 +209,15 @@ pub fn generate_cert_bundle(
     let san_list: Vec<str> = if sans.is_empty() { [domain_name.clone()] } else { sans }
     for sname in san_list { san_entries.push(web_crypto.der_tlv(0x82u8, std.bytes.of_str(sname))) }
     let leaf_exts: Vec<Vec<u8>> = [
-        der_extension([0x55u8, 0x1Du8, 0x13u8], true, web_crypto.der_sequence([])),
-        der_extension([0x55u8, 0x1Du8, 0x0Fu8], true, der_bit_string_unused([0xA0u8], 5u8)),
-        der_extension([0x55u8, 0x1Du8, 0x25u8], false, web_crypto.der_sequence([
+        der_extension([0x55u8, 0x1Du8, 0x13u8], .Critical, web_crypto.der_sequence([])),
+        der_extension([0x55u8, 0x1Du8, 0x0Fu8], .Critical, der_bit_string_unused([0xA0u8], 5u8)),
+        der_extension([0x55u8, 0x1Du8, 0x25u8], .NonCritical, web_crypto.der_sequence([
             web_crypto.der_oid([0x2Bu8, 0x06u8, 0x01u8, 0x05u8, 0x05u8, 0x07u8, 0x03u8, 0x01u8]),
             web_crypto.der_oid([0x2Bu8, 0x06u8, 0x01u8, 0x05u8, 0x05u8, 0x07u8, 0x03u8, 0x02u8]),
         ])),
-        der_extension([0x55u8, 0x1Du8, 0x11u8], false, web_crypto.der_sequence(san_entries)),
-        der_extension([0x55u8, 0x1Du8, 0x0Eu8], false, web_crypto.der_octet_string(leaf_ski)),
-        der_extension([0x55u8, 0x1Du8, 0x23u8], false, web_crypto.der_sequence([web_crypto.der_tlv(0x80u8, ca_ski)])),
+        der_extension([0x55u8, 0x1Du8, 0x11u8], .NonCritical, web_crypto.der_sequence(san_entries)),
+        der_extension([0x55u8, 0x1Du8, 0x0Eu8], .NonCritical, web_crypto.der_octet_string(leaf_ski)),
+        der_extension([0x55u8, 0x1Du8, 0x23u8], .NonCritical, web_crypto.der_sequence([web_crypto.der_tlv(0x80u8, ca_ski)])),
     ]
     let leaf_pem = sign_x509_pem(leaf_serial, sig_alg, ca_dn, not_before, leaf_not_after, leaf_dn, leaf_spki, leaf_exts, ca_key)
     let issuer_text = if issuer_org.is_empty() { "CN=${issuer_cn}" } else { "O=${issuer_org},CN=${issuer_cn}" }

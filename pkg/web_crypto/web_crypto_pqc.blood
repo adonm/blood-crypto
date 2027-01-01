@@ -176,13 +176,13 @@ pub fn pqc_seed_byte_len(alg: str) -> u64 {
 }
 
 pub fn der_encode_pqc_spki(alg: str, pub_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_spki_single(pqc_oid_bytes(alg)?, pub_bytes) }
-pub fn der_decode_pqc_spki(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_decode_spki_single(der, pqc_oid_bytes(alg)?, false, .Some(pqc_pub_byte_len(alg)))? }
+pub fn der_decode_pqc_spki(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_decode_spki_single(der, pqc_oid_bytes(alg)?, .Reject, .Some(pqc_pub_byte_len(alg)))? }
 pub fn der_encode_pqc_pkcs8(alg: str, seed_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_pkcs8_single(pqc_oid_bytes(alg)?, der_tlv(0x80u8, seed_bytes)) }
 
 pub fn der_decode_pqc_pkcs8(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } {
     let top = der_expect_exact(der, 0x30u8, "Invalid PQC PKCS8 SEQUENCE")?
     let (_, after_ver) = der_expect_version(top, 0, 0u8, 1u8, "Invalid PQC PKCS8 version")?
-    let after_alg = der_expect_alg_oid(top, after_ver, pqc_oid_bytes(alg)?, false, "Invalid PQC PKCS8 AlgorithmIdentifier")?
+    let after_alg = der_expect_alg_oid(top, after_ver, pqc_oid_bytes(alg)?, .Reject, "Invalid PQC PKCS8 AlgorithmIdentifier")?
     let inner = der_expect_exact(der_expect_tag(top, after_alg, 0x04u8, "Invalid PQC PKCS8 privateKey OCTET STRING")?.val, 0x80u8, "Invalid PQC PKCS8 seed")?
     if inner.len() != pqc_seed_byte_len(alg) { fail CryptoMathErr.InvalidInput("Invalid PQC PKCS8 seed") }
     inner

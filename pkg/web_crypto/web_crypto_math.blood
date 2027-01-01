@@ -209,11 +209,14 @@ priv fn aes_xor16(a: [u8; 16], b: [u8; 16]) -> [u8; 16] { let o: [u8; 16] = [0u8
 priv fn aes_load16(src: [u8], off: u64) -> [u8; 16] { let o: [u8; 16] = [0u8; 16]; for i in 0..16 { o[i] = src[off + i] }; o }
 priv fn aes_add_rk(mut s: [u8; 16], rk: [u8], round: u64) { for i in 0..16 { s[i] = s[i] ^ rk[round * 16 + i] } }
 
-priv fn aes_mix_columns(mut s: [u8; 16], inv: bool) {
+@derive(Copy)
+priv enum AesMixDirection { Forward, Inverse }
+
+priv fn aes_mix_columns(mut s: [u8; 16], dir: AesMixDirection) {
     for col in 0..4 {
         let c = col * 4
         let a0 = s[c]; let a1 = s[c + 1]; let a2 = s[c + 2]; let a3 = s[c + 3]
-        if inv {
+        if dir is .Inverse {
             let u = aes_xtime(aes_xtime(a0 ^ a2)); let v = aes_xtime(aes_xtime(a1 ^ a3))
             a0 = a0 ^ u; a1 = a1 ^ v; a2 = a2 ^ u; a3 = a3 ^ v
         }
@@ -250,7 +253,7 @@ priv fn aes_encrypt_block(exp: AesExpanded, inp: [u8; 16]) -> [u8; 16] {
         let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t
         let t2 = s[2]; s[2] = s[10]; s[10] = t2; let t6 = s[6]; s[6] = s[14]; s[14] = t6
         let t15 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t15
-        if round < exp.nr { aes_mix_columns(mut s, false) }
+        if round < exp.nr { aes_mix_columns(mut s, .Forward) }
         aes_add_rk(mut s, exp.rk, round)
     }
     s
@@ -266,7 +269,7 @@ priv fn aes_decrypt_block(exp: AesExpanded, inp: [u8; 16]) -> [u8; 16] {
         let t3 = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t3
         for i in 0..16 { s[i] = AES_INV_SBOX[s[i].to_u64()] }
         aes_add_rk(mut s, exp.rk, round)
-        if round > 0 { aes_mix_columns(mut s, true) }
+        if round > 0 { aes_mix_columns(mut s, .Inverse) }
     }
     s
 }
@@ -556,27 +559,30 @@ priv struct EcJacPoint { x: std.bigint.BigInt, y: std.bigint.BigInt, z: std.bigi
 
 priv fn ec_jac_inf() -> EcJacPoint { EcJacPoint { x: std.bigint.BigInt.zero(), y: std.bigint.BigInt.zero(), z: std.bigint.BigInt.zero(), inf: true } }
 
-priv fn ec_make_curve(name: str, coord_bytes: u64, bit_len: u64, a_is_zero: bool, hex: [str; 5]) -> EcCurve {
-    EcCurve { name: name.clone(), coord_bytes, bit_len, a_is_zero, p: bi_from_hex(hex[0]), b: bi_from_hex(hex[1]), gx: bi_from_hex(hex[2]), gy: bi_from_hex(hex[3]), n: bi_from_hex(hex[4]) }
+@derive(Copy)
+priv enum CurveForm { Generic, ZeroA }
+
+priv fn ec_make_curve(name: str, coord_bytes: u64, bit_len: u64, form: CurveForm, hex: [str; 5]) -> EcCurve {
+    EcCurve { name: name.clone(), coord_bytes, bit_len, a_is_zero: form is .ZeroA, p: bi_from_hex(hex[0]), b: bi_from_hex(hex[1]), gx: bi_from_hex(hex[2]), gy: bi_from_hex(hex[3]), n: bi_from_hex(hex[4]) }
 }
 
 pub fn ec_get_curve_by_id(id: EcCurveId) -> EcCurve {
     match id {
-        .P256 => ec_make_curve("P-256", 32, 256, false, [
+        .P256 => ec_make_curve("P-256", 32, 256, .Generic, [
             "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
             "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
             "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
             "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
             "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
         ])
-        .P384 => ec_make_curve("P-384", 48, 384, false, [
+        .P384 => ec_make_curve("P-384", 48, 384, .Generic, [
             "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
             "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
             "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
             "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
             "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
         ])
-        .P521 => ec_make_curve("P-521", 66, 521, false, [
+        .P521 => ec_make_curve("P-521", 66, 521, .Generic, [
             "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
             "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
             "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
@@ -593,7 +599,7 @@ pub fn ec_get_curve(name: str) -> EcCurve fails { CryptoMathErr } {
 }
 
 pub fn ec_secp256k1_curve() -> EcCurve {
-    ec_make_curve("secp256k1", 32, 256, true, [
+    ec_make_curve("secp256k1", 32, 256, .ZeroA, [
         "fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", "7",
         "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
         "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
@@ -1036,11 +1042,14 @@ priv fn der_expect_version(data: [u8], pos: u64, min_v: u8, max_v: u8, msg: str)
     (v, el.next_pos)
 }
 
-priv fn der_expect_alg_oid(data: [u8], pos: u64, oid: [u8], allow_null: bool, msg: str) -> u64 fails { CryptoMathErr } {
+@derive(Copy)
+priv enum DerNullPolicy { Reject, Allow }
+
+priv fn der_expect_alg_oid(data: [u8], pos: u64, oid: [u8], null_policy: DerNullPolicy, msg: str) -> u64 fails { CryptoMathErr } {
     let seq = der_expect_tag(data, pos, 0x30u8, msg)?; let oid_el = der_expect_tag(seq.val, 0, 0x06u8, msg)?
     if !std.crypto.ct_eq(oid_el.val, oid) { fail CryptoMathErr.InvalidInput(msg.clone()) }
     if oid_el.next_pos < seq.val.len() {
-        if !allow_null { fail CryptoMathErr.InvalidInput(msg.clone()) }
+        if null_policy is .Reject { fail CryptoMathErr.InvalidInput(msg.clone()) }
         let nl = der_expect_tag(seq.val, oid_el.next_pos, 0x05u8, msg)?
         if !nl.val.is_empty() || nl.next_pos != seq.val.len() { fail CryptoMathErr.InvalidInput(msg.clone()) }
     }
@@ -1063,9 +1072,9 @@ priv fn der_expect_bit_string(data: [u8], pos: u64, exact_len: Option<u64>, msg:
 
 priv fn der_spki_single(oid: [u8], pub_bytes: [u8]) -> Vec<u8> { der_sequence([der_sequence([der_oid(oid)]), der_bit_string(pub_bytes)]) }
 
-priv fn der_decode_spki_single(der: [u8], oid: [u8], allow_null: bool, exact_len: Option<u64>) -> Vec<u8> fails { CryptoMathErr } {
+priv fn der_decode_spki_single(der: [u8], oid: [u8], null_policy: DerNullPolicy, exact_len: Option<u64>) -> Vec<u8> fails { CryptoMathErr } {
     let top = der_expect_exact(der, 0x30u8, "Invalid SPKI SEQUENCE")?
-    let after = der_expect_alg_oid(top, 0, oid, allow_null, "Invalid SPKI AlgorithmIdentifier")?
+    let after = der_expect_alg_oid(top, 0, oid, null_policy, "Invalid SPKI AlgorithmIdentifier")?
     der_expect_bit_string(top, after, exact_len, "Invalid SPKI subjectPublicKey")?
 }
 
@@ -1096,7 +1105,7 @@ priv fn okp_oid_bytes(alg: str) -> [u8; 3] fails { CryptoMathErr } {
 }
 
 pub fn der_encode_okp_spki(alg: str, pub_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_spki_single(okp_oid_bytes(alg)?, pub_bytes) }
-pub fn der_decode_okp_spki(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_decode_spki_single(der, okp_oid_bytes(alg)?, false, .Some(okp_key_byte_len(alg)))? }
+pub fn der_decode_okp_spki(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_decode_spki_single(der, okp_oid_bytes(alg)?, .Reject, .Some(okp_key_byte_len(alg)))? }
 pub fn der_encode_okp_pkcs8(alg: str, priv_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_pkcs8_single(okp_oid_bytes(alg)?, der_octet_string(priv_bytes)) }
 
 pub fn der_okp_derive_public(alg: str, priv_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } {
@@ -1111,7 +1120,7 @@ pub fn der_okp_derive_public(alg: str, priv_bytes: [u8]) -> Vec<u8> fails { Cryp
 pub fn der_decode_okp_pkcs8(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } {
     let top = der_expect_exact(der, 0x30u8, "Invalid PKCS8 SEQUENCE")?
     let (ver_num, after_ver) = der_expect_version(top, 0, 0u8, 1u8, "Invalid PKCS8 version")?
-    let after_alg = der_expect_alg_oid(top, after_ver, okp_oid_bytes(alg)?, false, "Invalid OKP PKCS8 AlgorithmIdentifier")?
+    let after_alg = der_expect_alg_oid(top, after_ver, okp_oid_bytes(alg)?, .Reject, "Invalid OKP PKCS8 AlgorithmIdentifier")?
     let klen = okp_key_byte_len(alg)
     let priv_oct = der_expect_tag(top, after_alg, 0x04u8, "Invalid PKCS8 privateKey OCTET STRING")?
     let inner = der_expect_exact(priv_oct.val, 0x04u8, "Invalid OKP CurvePrivateKey")?
@@ -1176,7 +1185,7 @@ pub fn der_encode_rsa_spki(k: RsaKeyMat) -> Vec<u8> {
 }
 
 pub fn der_decode_rsa_spki(der: [u8]) -> RsaKeyMat fails { CryptoMathErr } {
-    let pk_seq = der_expect_exact(der_decode_spki_single(der, OID_RSA_ENC, true, .None)?, 0x30u8, "Invalid RSAPublicKey")?
+    let pk_seq = der_expect_exact(der_decode_spki_single(der, OID_RSA_ENC, .Allow, .None)?, 0x30u8, "Invalid RSAPublicKey")?
     let n_el = der_read_tlv(pk_seq, 0)?; let e_el = der_read_tlv(pk_seq, n_el.next_pos)?
     if e_el.next_pos != pk_seq.len() { fail CryptoMathErr.InvalidInput("Trailing data in RSAPublicKey") }
     RsaKeyMat { n: der_parse_integer_pos(n_el)?, e: der_parse_integer_pos(e_el)?, d: [], p: [], q: [], dp: [], dq: [], qi: [] }
@@ -1193,7 +1202,7 @@ pub fn der_encode_rsa_pkcs8(k: RsaKeyMat) -> Vec<u8> {
 pub fn der_decode_rsa_pkcs8(der: [u8]) -> RsaKeyMat fails { CryptoMathErr } {
     let top = der_expect_exact(der, 0x30u8, "Invalid RSA PKCS8")?
     let (_, after_ver) = der_expect_version(top, 0, 0u8, 0u8, "Invalid RSA PKCS8 version")?
-    let after_alg = der_expect_alg_oid(top, after_ver, OID_RSA_ENC, true, "Invalid RSA PKCS8 AlgorithmIdentifier")?
+    let after_alg = der_expect_alg_oid(top, after_ver, OID_RSA_ENC, .Allow, "Invalid RSA PKCS8 AlgorithmIdentifier")?
     let rk_seq = der_expect_exact(der_expect_tag(top, after_alg, 0x04u8, "Invalid RSA PKCS8 privateKey")?.val, 0x30u8, "Invalid RSAPrivateKey")?
     let (_, pos) = der_expect_version(rk_seq, 0, 0u8, 0u8, "Unsupported multi-prime RSAPrivateKey")?
     let ints: Vec<Vec<u8>> = Vec.with_capacity(8)

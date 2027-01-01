@@ -64,7 +64,11 @@ priv fn ocb_hash_aad(exp: AesExpanded, l_star: [u8; 16], l_list: Vec<[u8; 16]>, 
     sum
 }
 
-priv fn ocb_crypt(key: [u8], iv: [u8], aad: [u8], inp: [u8], tag_bits: u64, encrypt: bool) -> Vec<u8> fails { CryptoMathErr } {
+@derive(Copy)
+priv enum OcbDirection { Encrypt, Decrypt }
+
+priv fn ocb_crypt(key: [u8], iv: [u8], aad: [u8], inp: [u8], tag_bits: u64, dir: OcbDirection) -> Vec<u8> fails { CryptoMathErr } {
+    let encrypt = dir is .Encrypt
     if tag_bits != 64 && tag_bits != 96 && tag_bits != 128 { fail CryptoMathErr.OperationFailed("AES-OCB tagLength must be 64, 96, or 128") }
     let tag_bytes = tag_bits / 8
     if !encrypt && inp.len < tag_bytes { fail CryptoMathErr.OperationFailed("AES-OCB ciphertext shorter than tag") }
@@ -103,11 +107,11 @@ priv fn ocb_crypt(key: [u8], iv: [u8], aad: [u8], inp: [u8], tag_bits: u64, encr
 }
 
 pub fn wc_aes_ocb_encrypt(key: [u8], iv: [u8], aad: [u8], plaintext: [u8], tag_bits: u64) -> Vec<u8> fails { CryptoMathErr } {
-    ocb_crypt(key, iv, aad, plaintext, tag_bits, true)?
+    ocb_crypt(key, iv, aad, plaintext, tag_bits, .Encrypt)?
 }
 
 pub fn wc_aes_ocb_decrypt(key: [u8], iv: [u8], aad: [u8], sealed: [u8], tag_bits: u64) -> Vec<u8> fails { CryptoMathErr } {
-    ocb_crypt(key, iv, aad, sealed, tag_bits, false)?
+    ocb_crypt(key, iv, aad, sealed, tag_bits, .Decrypt)?
 }
 
 // --- 2. Keccak-p[1600, r], cSHAKE128/256, KMAC128/256, TurboSHAKE, KT128/256 ---
@@ -177,24 +181,30 @@ priv fn keccak_sponge_parts(rate: u64, nr: u64, p1: [u8], p2: [u8], domain_sep: 
     out
 }
 
-priv fn sp800_encode_int(x: u64, left: bool) -> Vec<u8> {
-    if x == 0 { return if left { [1u8, 0u8] } else { [0u8, 1u8] } }
+@derive(Copy)
+priv enum Sp800Side { Left, Right }
+
+priv fn sp800_encode_int(x: u64, side: Sp800Side) -> Vec<u8> {
+    if x == 0 { return if side is .Left { [1u8, 0u8] } else { [0u8, 1u8] } }
     let tmp: Vec<u8> = []; let v = x
     while v > 0 { tmp.push((v & 0xFFu64).to_u8()); v = v >> 8u64 }
     let out: Vec<u8> = Vec.with_capacity(tmp.len() + 1)
-    if left { out.push(tmp.len().to_u8()) }
+    if side is .Left { out.push(tmp.len().to_u8()) }
     let i = tmp.len()
     while i > 0 { i -= 1; out.push(tmp[i]) }
-    if !left { out.push(tmp.len().to_u8()) }
+    if side is .Right { out.push(tmp.len().to_u8()) }
     out
 }
 
-priv fn rfc9861_length_encode(x: u64) -> Vec<u8> { if x == 0 { [0u8] } else { sp800_encode_int(x, false) } }
+priv fn rfc9861_length_encode(x: u64) -> Vec<u8> { if x == 0 { [0u8] } else { sp800_encode_int(x, .Right) } }
 
-priv fn sp800_bytepad(s1: [u8], s2: [u8], has_s2: bool, w: u64) -> Vec<u8> {
-    let out = sp800_encode_int(w, true)
-    wc_append_bytes(mut out, sp800_encode_int(s1.len * 8, true)); wc_append_bytes(mut out, s1)
-    if has_s2 { wc_append_bytes(mut out, sp800_encode_int(s2.len * 8, true)); wc_append_bytes(mut out, s2) }
+@derive(Copy)
+priv enum Sp800SecondPart { Present([u8]), Absent }
+
+priv fn sp800_bytepad(s1: [u8], s2: Sp800SecondPart, w: u64) -> Vec<u8> {
+    let out = sp800_encode_int(w, .Left)
+    wc_append_bytes(mut out, sp800_encode_int(s1.len * 8, .Left)); wc_append_bytes(mut out, s1)
+    if s2 is .Present(extra) { wc_append_bytes(mut out, sp800_encode_int(extra.len * 8, .Left)); wc_append_bytes(mut out, extra) }
     while out.len() % w != 0 { out.push(0u8) }
     out
 }
@@ -204,13 +214,13 @@ pub fn wc_cshake(bits: u64, data: [u8], fn_name: [u8], custom: [u8], out_len: u6
     if fn_name.len == 0 && custom.len == 0 {
         return if bits == 128 { std.crypto.shake128(data, out_len) } else { std.crypto.shake256(data, out_len) }
     }
-    keccak_sponge_parts(rate, 24, sp800_bytepad(fn_name, custom, true, rate), data, 0x04u8, out_len)
+    keccak_sponge_parts(rate, 24, sp800_bytepad(fn_name, .Present(custom), rate), data, 0x04u8, out_len)
 }
 
 pub fn wc_kmac(bits: u64, key: [u8], data: [u8], custom: [u8], out_bits: u64) -> Vec<u8> {
     let rate: u64 = if bits == 128 { 168 } else { 136 }
-    let key_pad = sp800_bytepad(key, [], false, rate)
-    let r_enc = sp800_encode_int(out_bits, false)
+    let key_pad = sp800_bytepad(key, .Absent, rate)
+    let r_enc = sp800_encode_int(out_bits, .Right)
     let new_x: Vec<u8> = Vec.with_capacity(key_pad.len() + data.len + r_enc.len())
     wc_append_bytes(mut new_x, key_pad); wc_append_bytes(mut new_x, data); wc_append_bytes(mut new_x, r_enc)
     wc_cshake(bits, new_x, [0x4Bu8, 0x4Du8, 0x41u8, 0x43u8], custom, out_bits / 8)
@@ -257,13 +267,16 @@ priv fn bi_to_le_bytes_padded(x: std.bigint.BigInt, nbytes: u64) -> Vec<u8> { re
 
 priv struct EdPt { x: std.bigint.BigInt, y: std.bigint.BigInt, z: std.bigint.BigInt }
 
-priv fn ed_pt_add(p1: EdPt, p2: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, twisted: bool) -> EdPt {
+@derive(Copy)
+priv enum EdCurveForm { Twisted, Untwisted }
+
+priv fn ed_pt_add(p1: EdPt, p2: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, form: EdCurveForm) -> EdPt {
     let a = bi_mod_mul(p1.z, p2.z, p); let b = bi_mod_mul(a, a, p)
     let c = bi_mod_mul(p1.x, p2.x, p); let dd = bi_mod_mul(p1.y, p2.y, p)
     let e = bi_mod_mul(d, bi_mod_mul(c, dd, p), p)
     let f = bi_mod_sub(b, e, p); let g = bi_mod_add(b, e, p)
     let h = bi_mod_mul(bi_mod_add(p1.x, p1.y, p), bi_mod_add(p2.x, p2.y, p), p)
-    let yt = if twisted { bi_mod_add(dd, c, p) } else { bi_mod_sub(dd, c, p) }
+    let yt = if form is .Twisted { bi_mod_add(dd, c, p) } else { bi_mod_sub(dd, c, p) }
     EdPt {
         x: bi_mod_mul(bi_mod_mul(a, f, p), bi_mod_sub(bi_mod_sub(h, c, p), dd, p), p)
         y: bi_mod_mul(bi_mod_mul(a, g, p), yt, p)
@@ -271,26 +284,26 @@ priv fn ed_pt_add(p1: EdPt, p2: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt
     }
 }
 
-priv fn ed_pt_mul(k: std.bigint.BigInt, pt: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, twisted: bool) -> EdPt {
+priv fn ed_pt_mul(k: std.bigint.BigInt, pt: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, form: EdCurveForm) -> EdPt {
     let acc = EdPt { x: std.bigint.BigInt.zero(), y: std.bigint.BigInt.one(), z: std.bigint.BigInt.one() }
     let cur = EdPt { x: pt.x.clone(), y: pt.y.clone(), z: pt.z.clone() }
     let kb = k.clone()
     for _ in 0..kb.bit_len() {
-        if (kb.to_u64_wrapping() & 1u64) == 1u64 { acc = ed_pt_add(acc, cur, p, d, twisted) }
-        cur = ed_pt_add(cur, cur, p, d, twisted)
+        if (kb.to_u64_wrapping() & 1u64) == 1u64 { acc = ed_pt_add(acc, cur, p, d, form) }
+        cur = ed_pt_add(cur, cur, p, d, form)
         kb = kb.shr(1)
     }
     acc
 }
 
-priv fn ed_pt_is_small_order(pt: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, twisted: bool, doublings: u64) -> bool {
+priv fn ed_pt_is_small_order(pt: EdPt, p: std.bigint.BigInt, d: std.bigint.BigInt, form: EdCurveForm, doublings: u64) -> bool {
     let cur = EdPt { x: pt.x.clone(), y: pt.y.clone(), z: pt.z.clone() }
-    for _ in 0..doublings { cur = ed_pt_add(cur, cur, p, d, twisted) }
+    for _ in 0..doublings { cur = ed_pt_add(cur, cur, p, d, form) }
     bi_mod(cur.x, p).is_zero() && bi_mod(cur.y, p) == bi_mod(cur.z, p)
 }
 
-priv fn ed_decode_point(raw: [u8], p: std.bigint.BigInt, d: std.bigint.BigInt, twisted: bool) -> Option<EdPt> {
-    let (sign, y) = if twisted {
+priv fn ed_decode_point(raw: [u8], p: std.bigint.BigInt, d: std.bigint.BigInt, form: EdCurveForm) -> Option<EdPt> {
+    let (sign, y) = if form is .Twisted {
         if raw.len != 32 { return .None }
         let copy = wc_slice_vec(raw, 0, 32)
         let s = (copy[31] >> 7u8) & 1u8; copy[31] = copy[31] & 0x7Fu8
@@ -303,13 +316,13 @@ priv fn ed_decode_point(raw: [u8], p: std.bigint.BigInt, d: std.bigint.BigInt, t
     let one = std.bigint.BigInt.one()
     let y2 = bi_mod_mul(y, y, p)
     let dy2 = bi_mod_mul(d, y2, p)
-    let .Some(dinv) = bi_mod_inv(if twisted { bi_mod_add(dy2, one, p) } else { bi_mod_sub(dy2, one, p) }, p) else { return .None }
+    let .Some(dinv) = bi_mod_inv(if form is .Twisted { bi_mod_add(dy2, one, p) } else { bi_mod_sub(dy2, one, p) }, p) else { return .None }
     let x2 = bi_mod_mul(bi_mod_sub(y2, one, p), dinv, p)
-    let exp = bi_from_hex(if twisted { "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe" }
+    let exp = bi_from_hex(if form is .Twisted { "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe" }
         else { "3fffffffffffffffffffffffffffffffffffffffffffffffffffffffc0000000000000000000000000000000000000000000000000000000" })
     let x = bi_mod_pow(x2, exp, p)
     if bi_mod_mul(x, x, p) != x2 {
-        if !twisted { return .None }
+        if form is .Untwisted { return .None }
         x = bi_mod_mul(x, bi_from_hex("2b8324804fc1df0b2b4d00993dfbd7a72f431806ad2fe478c4ee1b274a0ea0b0"), p)
         if bi_mod_mul(x, x, p) != x2 { return .None }
     }
@@ -321,15 +334,15 @@ priv fn ed_decode_point(raw: [u8], p: std.bigint.BigInt, d: std.bigint.BigInt, t
 
 priv fn ed_verify_core(
     pub_raw: [u8], sig_r: [u8], sig_s: [u8], k: std.bigint.BigInt,
-    p: std.bigint.BigInt, d: std.bigint.BigInt, l: std.bigint.BigInt, b_pt: EdPt, twisted: bool, doublings: u64,
+    p: std.bigint.BigInt, d: std.bigint.BigInt, l: std.bigint.BigInt, b_pt: EdPt, form: EdCurveForm, doublings: u64,
 ) -> bool {
     let s = bi_from_le_bytes(sig_s)
     if s >= l { return false }
-    let .Some(a_pt) = ed_decode_point(pub_raw, p, d, twisted) else { return false }
-    let .Some(r_pt) = ed_decode_point(sig_r, p, d, twisted) else { return false }
-    if ed_pt_is_small_order(a_pt, p, d, twisted, doublings) || ed_pt_is_small_order(r_pt, p, d, twisted, doublings) { return false }
-    let lhs = ed_pt_mul(s, b_pt, p, d, twisted)
-    let rhs = ed_pt_add(r_pt, ed_pt_mul(k, a_pt, p, d, twisted), p, d, twisted)
+    let .Some(a_pt) = ed_decode_point(pub_raw, p, d, form) else { return false }
+    let .Some(r_pt) = ed_decode_point(sig_r, p, d, form) else { return false }
+    if ed_pt_is_small_order(a_pt, p, d, form, doublings) || ed_pt_is_small_order(r_pt, p, d, form, doublings) { return false }
+    let lhs = ed_pt_mul(s, b_pt, p, d, form)
+    let rhs = ed_pt_add(r_pt, ed_pt_mul(k, a_pt, p, d, form), p, d, form)
     bi_mod_mul(lhs.x, rhs.z, p) == bi_mod_mul(rhs.x, lhs.z, p) && bi_mod_mul(lhs.y, rhs.z, p) == bi_mod_mul(rhs.y, lhs.z, p)
 }
 
@@ -346,7 +359,7 @@ pub fn wc_ed25519_verify_cofactorless(pub_raw: [u8], msg: [u8], sig: [u8]) -> bo
         y: bi_from_hex("6666666666666666666666666666666666666666666666666666666666666658")
         z: std.bigint.BigInt.one()
     }
-    ed_verify_core(pub_raw, sig[0..32], sig[32..64], k, p, d, l, b_pt, true, 3)
+    ed_verify_core(pub_raw, sig[0..32], sig[32..64], k, p, d, l, b_pt, .Twisted, 3)
 }
 
 priv fn curve448_p() -> std.bigint.BigInt {
@@ -436,7 +449,7 @@ priv fn ed448_hash_mod_l(dom4: [u8], a: [u8], b: [u8], msg: [u8], l: std.bigint.
 priv fn wc_ed448_public(seed: [u8]) -> Vec<u8> fails { CryptoMathErr } {
     if seed.len != 57 { fail CryptoMathErr.InvalidInput("Ed448 seed must be 57 bytes") }
     let p = curve448_p()
-    ed448_encode_point(ed_pt_mul(ed448_clamp_scalar(std.crypto.shake256(seed, 114)[0..57]), ed448_base_point(), p, curve448_d(), false), p)
+    ed448_encode_point(ed_pt_mul(ed448_clamp_scalar(std.crypto.shake256(seed, 114)[0..57]), ed448_base_point(), p, curve448_d(), .Untwisted), p)
 }
 
 pub fn wc_ed448_sign(seed: [u8], context: [u8], msg: [u8]) -> Vec<u8> fails { CryptoMathErr } {
@@ -445,9 +458,9 @@ pub fn wc_ed448_sign(seed: [u8], context: [u8], msg: [u8]) -> Vec<u8> fails { Cr
     let h = std.crypto.shake256(seed, 114)
     let s = ed448_clamp_scalar(h[0..57])
     let p = curve448_p(); let d = curve448_d(); let l = curve448_l(); let b_pt = ed448_base_point()
-    let a_bytes = ed448_encode_point(ed_pt_mul(s, b_pt, p, d, false), p)
+    let a_bytes = ed448_encode_point(ed_pt_mul(s, b_pt, p, d, .Untwisted), p)
     let r = ed448_hash_mod_l(dom4, h[57..114], [], msg, l)
-    let r_bytes = ed448_encode_point(ed_pt_mul(r, b_pt, p, d, false), p)
+    let r_bytes = ed448_encode_point(ed_pt_mul(r, b_pt, p, d, .Untwisted), p)
     let k = ed448_hash_mod_l(dom4, r_bytes, a_bytes, msg, l)
     let out: Vec<u8> = Vec.with_capacity(114)
     wc_append_bytes(mut out, r_bytes)
@@ -460,5 +473,5 @@ pub fn wc_ed448_verify(pub_raw: [u8], context: [u8], msg: [u8], sig: [u8]) -> bo
     if pub_raw.len != 57 || sig.len != 114 { return false }
     let l = curve448_l()
     let k = ed448_hash_mod_l(dom4, sig[0..57], pub_raw, msg, l)
-    ed_verify_core(pub_raw, sig[0..57], sig[57..114], k, curve448_p(), curve448_d(), l, ed448_base_point(), false, 2)
+    ed_verify_core(pub_raw, sig[0..57], sig[57..114], k, curve448_p(), curve448_d(), l, ed448_base_point(), .Untwisted, 2)
 }
