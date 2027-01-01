@@ -4,24 +4,31 @@ namespace asym
 @derive(Copy, Eq)
 priv enum HashKind { Sha256, Sha384, Sha512 }
 
-priv fn hash_name(kind: HashKind) -> str {
-    match kind { .Sha256 => "SHA-256", .Sha384 => "SHA-384", .Sha512 => "SHA-512" }
+priv fn hash_kind_to_alg(kind: HashKind) -> web_crypto.HashAlgorithm {
+    match kind { .Sha256 => .Sha256, .Sha384 => .Sha384, .Sha512 => .Sha512 }
+}
+
+priv fn alg_hash_kind(alg: web_crypto.HashAlgorithm) -> Option<HashKind> {
+    match alg {
+        .Sha256 => .Some(.Sha256),
+        .Sha384 => .Some(.Sha384),
+        .Sha512 => .Some(.Sha512),
+        _ => .None,
+    }
 }
 
 priv fn hash_kind_for_alg(alg: str) -> Option<HashKind> {
-    if alg.ends_with("_256") { .Some(.Sha256) }
-    else if alg.ends_with("_384") { .Some(.Sha384) }
-    else if alg.ends_with("_512") { .Some(.Sha512) }
-    else { .None }
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(alg) else { return .None }
+    let .Some(h) = parsed.hash() else { return .None }
+    alg_hash_kind(h)
 }
 
-priv fn message_digest(kind: HashKind, message_type: str, message: [u8]) -> Option<Vec<u8>> {
-    let name = hash_name(kind)
+priv fn message_digest(kind: web_crypto.HashAlgorithm, message_type: str, message: [u8]) -> Option<Vec<u8>> {
     if message_type == "DIGEST" {
-        if message.len() != web_crypto.wc_hash_len(name) { return .None }
+        if message.len() != kind.byte_len() { return .None }
         return .Some(web_crypto.wc_slice_vec(message, 0u64, message.len()))
     }
-    (try web_crypto.wc_digest(name, message)).ok()
+    .Some(web_crypto.wc_digest_alg(kind, message))
 }
 
 // --- BigInt Modular Arithmetic (delegated to web_crypto) ---
@@ -78,14 +85,11 @@ pub fn der_parse_sig_rs(der: [u8]) -> Option<(std.bigint.BigInt, std.bigint.BigI
 // --- Elliptic Curves & ECDSA (P-256, P-384, P-521, secp256k1) ---
 
 priv fn ec_curve_and_alg_id(key_spec: str) -> Option<(web_crypto.EcCurve, Vec<u8>)> {
-    let (curve, coid_tlv) = match key_spec {
-        "ECC_NIST_P256" => ((try web_crypto.ec_get_curve("P-256")).ok()?, web_crypto.der_oid([0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x03u8, 0x01u8, 0x07u8]))
-        "ECC_NIST_P384" => ((try web_crypto.ec_get_curve("P-384")).ok()?, web_crypto.der_oid([0x2Bu8, 0x81u8, 0x04u8, 0x00u8, 0x22u8]))
-        "ECC_NIST_P521" => ((try web_crypto.ec_get_curve("P-521")).ok()?, web_crypto.der_oid([0x2Bu8, 0x81u8, 0x04u8, 0x00u8, 0x23u8]))
-        "ECC_SECG_P256K1" => (web_crypto.ec_secp256k1_curve(), web_crypto.der_oid([0x2Bu8, 0x81u8, 0x04u8, 0x00u8, 0x0Au8]))
-        _ => return .None
-    }
-    let alg = web_crypto.der_sequence([web_crypto.der_oid([0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x02u8, 0x01u8]), coid_tlv])
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(key_spec) else { return .None }
+    let .Some(curve_id) = parsed.curve() else { return .None }
+    let curve = web_crypto.ec_get_curve_by_id(curve_id)
+    let coid = web_crypto.ec_curve_oid_by_id(curve_id)
+    let alg = web_crypto.der_sequence([web_crypto.der_oid([0x2Au8, 0x86u8, 0x48u8, 0xCEu8, 0x3Du8, 0x02u8, 0x01u8]), web_crypto.der_oid(coid)])
     .Some((curve, alg))
 }
 
@@ -127,14 +131,18 @@ priv fn ecdsa_sign_det(key_spec: str, seed: [u8], algorithm: str, digest: [u8], 
 }
 
 pub fn ecdsa_sign(key_spec: str, seed: [u8], algorithm: str, message_type: str, message: [u8]) -> Vec<u8> {
-    let .Some(kind) = hash_kind_for_alg(algorithm) else { return [] }
-    let .Some(digest) = message_digest(kind, message_type, message) else { return [] }
-    ecdsa_sign_det(key_spec, seed, algorithm, digest, 0u64)
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(algorithm) else { return [] }
+    if !(parsed is .EcdsaSha256 | .EcdsaSha384 | .EcdsaSha512) { return [] }
+    let .Some(hash) = parsed.hash() else { return [] }
+    let .Some(digest) = message_digest(hash, message_type, message) else { return [] }
+    ecdsa_sign_det(key_spec, seed, parsed.name(), digest, 0u64)
 }
 
 pub fn ecdsa_verify(key_spec: str, public_key_der: [u8], algorithm: str, message_type: str, message: [u8], signature: [u8]) -> bool {
     let .Some((curve, alg_id)) = ec_curve_and_alg_id(key_spec) else { return false }
-    let .Some(kind) = hash_kind_for_alg(algorithm) else { return false }
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(algorithm) else { return false }
+    if !(parsed is .EcdsaSha256 | .EcdsaSha384 | .EcdsaSha512) { return false }
+    let .Some(kind) = parsed.hash() else { return false }
     let .Some(digest) = message_digest(kind, message_type, message) else { return false }
     let .Some(pt_bytes) = der_parse_spki_bit_string(public_key_der, alg_id) else { return false }
     if pt_bytes.len() != 1u64 + 2u64 * curve.coord_bytes || pt_bytes[0u64] != 0x04u8 { return false }
@@ -234,7 +242,13 @@ priv fn rsa_prime_hex(key_spec: str, idx: u64) -> str {
 }
 
 priv fn rsa_mod_bits_for_spec(key_spec: str) -> Option<u64> {
-    match key_spec { "RSA_2048" => .Some(2048u64), "RSA_3072" => .Some(3072u64), "RSA_4096" => .Some(4096u64), _ => .None }
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(key_spec) else { return .None }
+    match parsed {
+        .RsaKey2048 => .Some(2048u64),
+        .RsaKey3072 => .Some(3072u64),
+        .RsaKey4096 => .Some(4096u64),
+        _ => .None,
+    }
 }
 
 pub fn rsa_prime_pair_from_seed(key_spec: str, seed: [u8]) -> (std.bigint.BigInt, std.bigint.BigInt) {
@@ -282,7 +296,8 @@ pub fn rsa_crt_sign(m: std.bigint.BigInt, p: std.bigint.BigInt, q: std.bigint.Bi
 }
 
 pub fn emsa_pkcs1_v1_5_encode(kind: HashKind, m_hash: [u8], k: u64) -> Option<Vec<u8>> {
-    (try web_crypto.rsa_pkcs1_encode_digest(hash_name(kind), m_hash, k)).ok()
+    let alg = hash_kind_to_alg(kind)
+    (try web_crypto.rsa_pkcs1_encode_digest(alg.name(), m_hash, k)).ok()
 }
 
 priv fn derive_pss_salt(key_spec: str, alg: str, seed: [u8], m_hash: [u8], s_len: u64) -> Vec<u8> {
@@ -294,16 +309,17 @@ priv fn derive_pss_salt(key_spec: str, alg: str, seed: [u8], m_hash: [u8], s_len
 
 pub fn rsa_sign(key_spec: str, seed: [u8], algorithm: str, message_type: str, message: [u8]) -> Vec<u8> {
     let .Some(mod_bits) = rsa_mod_bits_for_spec(key_spec) else { return [] }
-    let .Some(kind) = hash_kind_for_alg(algorithm) else { return [] }
-    let .Some(m_hash) = message_digest(kind, message_type, message) else { return [] }
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(algorithm) else { return [] }
+    if !(parsed is .RsaPkcs1Sha256 | .RsaPkcs1Sha384 | .RsaPkcs1Sha512 | .RsaPssSha256 | .RsaPssSha384 | .RsaPssSha512) { return [] }
+    let .Some(hash) = parsed.hash() else { return [] }
+    let .Some(m_hash) = message_digest(hash, message_type, message) else { return [] }
     let k = mod_bits / 8u64
-    let em_opt: Option<Vec<u8>> = if algorithm.starts_with("RSASSA_PKCS1_V1_5_") {
-        emsa_pkcs1_v1_5_encode(kind, m_hash, k)
-    } else if algorithm.starts_with("RSASSA_PSS_") {
-        let name = hash_name(kind)
-        let salt = derive_pss_salt(key_spec, algorithm, seed, m_hash, web_crypto.wc_hash_len(name))
-        (try web_crypto.rsa_pss_encode_digest(name, m_hash, mod_bits - 1u64, salt)).ok()
-    } else { .None }
+    let em_opt: Option<Vec<u8>> = if parsed is .RsaPkcs1Sha256 | .RsaPkcs1Sha384 | .RsaPkcs1Sha512 {
+        (try web_crypto.rsa_pkcs1_encode_digest(hash.name(), m_hash, k)).ok()
+    } else {
+        let salt = derive_pss_salt(key_spec, parsed.name(), seed, m_hash, hash.byte_len())
+        (try web_crypto.rsa_pss_encode_digest(hash.name(), m_hash, mod_bits - 1u64, salt)).ok()
+    }
     let .Some(em) = em_opt else { return [] }
     let (p, q) = rsa_prime_pair_from_seed(key_spec, seed)
     let .Some(sig_int) = rsa_crt_sign(bigint_from_be_bytes(em), p, q) else { return [] }
@@ -312,8 +328,10 @@ pub fn rsa_sign(key_spec: str, seed: [u8], algorithm: str, message_type: str, me
 
 pub fn rsa_verify(key_spec: str, public_key_der: [u8], algorithm: str, message_type: str, message: [u8], signature: [u8]) -> bool {
     let .Some(mod_bits) = rsa_mod_bits_for_spec(key_spec) else { return false }
-    let .Some(kind) = hash_kind_for_alg(algorithm) else { return false }
-    let .Some(m_hash) = message_digest(kind, message_type, message) else { return false }
+    let .Ok(parsed) = try web_crypto.Algorithm.parse(algorithm) else { return false }
+    if !(parsed is .RsaPkcs1Sha256 | .RsaPkcs1Sha384 | .RsaPkcs1Sha512 | .RsaPssSha256 | .RsaPssSha384 | .RsaPssSha512) { return false }
+    let .Some(hash) = parsed.hash() else { return false }
+    let .Some(m_hash) = message_digest(hash, message_type, message) else { return false }
     let k = mod_bits / 8u64
     if signature.len() != k { return false }
     let .Some((n, e)) = rsa_parse_spki_der(public_key_der) else { return false }
@@ -321,13 +339,12 @@ pub fn rsa_verify(key_spec: str, public_key_der: [u8], algorithm: str, message_t
     let s_int = bigint_from_be_bytes(signature)
     if !(s_int.cmp(n) is .Less) { return false }
     let em = bigint_to_be_bytes(bigint_mod_pow(s_int, e, n), k)
-    if algorithm.starts_with("RSASSA_PKCS1_V1_5_") {
-        let .Some(expected) = emsa_pkcs1_v1_5_encode(kind, m_hash, k) else { return false }
+    if parsed is .RsaPkcs1Sha256 | .RsaPkcs1Sha384 | .RsaPkcs1Sha512 {
+        let .Some(expected) = (try web_crypto.rsa_pkcs1_encode_digest(hash.name(), m_hash, k)).ok() else { return false }
         std.crypto.ct_eq(em, expected)
-    } else if algorithm.starts_with("RSASSA_PSS_") {
-        let name = hash_name(kind)
-        (try web_crypto.rsa_pss_verify_digest(name, m_hash, em, mod_bits - 1u64, web_crypto.wc_hash_len(name))).ok() ?? false
-    } else { false }
+    } else {
+        (try web_crypto.rsa_pss_verify_digest(hash.name(), m_hash, em, mod_bits - 1u64, hash.byte_len())).ok() ?? false
+    }
 }
 
 pub fn rsa_sign_rs256(seed: [u8], message: [u8]) -> Vec<u8> {

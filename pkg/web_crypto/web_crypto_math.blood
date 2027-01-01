@@ -66,44 +66,62 @@ pub fn wc_b64url_decode(s: str) -> Vec<u8> fails { CryptoMathErr } {
 }
 
 pub fn wc_hash_len(hash_name: str) -> u64 {
-    match hash_name { "SHA-1" => 20, "SHA-256" | "SHA3-256" => 32, "SHA-384" | "SHA3-384" => 48, "SHA-512" | "SHA3-512" => 64, _ => 0 }
+    let .Ok(alg) = try HashAlgorithm.parse(hash_name) else { return 0u64 }
+    alg.byte_len()
 }
 
-pub fn wc_hash_block_len(hash_name: str) -> u64 { if hash_name == "SHA-384" || hash_name == "SHA-512" { 128 } else { 64 } }
+pub fn wc_hash_block_len(hash_name: str) -> u64 {
+    let .Ok(alg) = try HashAlgorithm.parse(hash_name) else { return 64u64 }
+    alg.block_len()
+}
+
+pub fn wc_digest_alg(alg: HashAlgorithm, data: [u8]) -> Vec<u8> {
+    let out = Vec.filled(alg.byte_len(), 0u8)
+    match alg {
+        .Sha1 => std.crypto.sha1_into(data, mut out),
+        .Sha256 => std.crypto.sha256_into(data, mut out),
+        .Sha384 => std.crypto.sha384_into(data, mut out),
+        .Sha512 => std.crypto.sha512_into(data, mut out),
+        .Sha3_256 => std.crypto.sha3_256_into(data, mut out),
+        .Sha3_384 => std.crypto.sha3_384_into(data, mut out),
+        .Sha3_512 => std.crypto.sha3_512_into(data, mut out),
+    }
+    out
+}
 
 pub fn wc_digest(hash_name: str, data: [u8]) -> Vec<u8> fails { CryptoMathErr } {
-    let hlen = wc_hash_len(hash_name)
-    if hlen == 0 { fail CryptoMathErr.NotSupported("Unsupported hash algorithm: $hash_name") }
-    let out = Vec.filled(hlen, 0u8)
-    match hash_name {
-        "SHA-1" => std.crypto.sha1_into(data, mut out), "SHA-256" => std.crypto.sha256_into(data, mut out),
-        "SHA-384" => std.crypto.sha384_into(data, mut out), "SHA-512" => std.crypto.sha512_into(data, mut out),
-        "SHA3-256" => std.crypto.sha3_256_into(data, mut out), "SHA3-384" => std.crypto.sha3_384_into(data, mut out),
-        "SHA3-512" => std.crypto.sha3_512_into(data, mut out), _ => {},
+    let alg = HashAlgorithm.parse(hash_name) catch { _ => fail CryptoMathErr.NotSupported("Unsupported hash algorithm: $hash_name") }
+    wc_digest_alg(alg, data)
+}
+
+pub fn wc_hmac_alg(alg: HashAlgorithm, key: [u8], data: [u8]) -> Vec<u8> fails { CryptoMathErr } {
+    let out = Vec.filled(alg.byte_len(), 0u8)
+    match alg {
+        .Sha1 => std.crypto.hmac_sha1_into(key, data, mut out),
+        .Sha256 => std.crypto.hmac_sha256_into(key, data, mut out),
+        .Sha384 => std.crypto.hmac_sha384_into(key, data, mut out),
+        .Sha512 => std.crypto.hmac_sha512_into(key, data, mut out),
+        _ => fail CryptoMathErr.NotSupported("Unsupported HMAC hash: ${alg.name()}"),
     }
     out
 }
 
 pub fn wc_hmac(hash_name: str, key: [u8], data: [u8]) -> Vec<u8> fails { CryptoMathErr } {
-    let out = Vec.filled(wc_hash_len(hash_name), 0u8)
-    match hash_name {
-        "SHA-1" => std.crypto.hmac_sha1_into(key, data, mut out), "SHA-256" => std.crypto.hmac_sha256_into(key, data, mut out),
-        "SHA-384" => std.crypto.hmac_sha384_into(key, data, mut out), "SHA-512" => std.crypto.hmac_sha512_into(key, data, mut out),
-        _ => fail CryptoMathErr.NotSupported("Unsupported HMAC hash: $hash_name"),
-    }
-    out
+    let alg = HashAlgorithm.parse(hash_name) catch { _ => fail CryptoMathErr.NotSupported("Unsupported HMAC hash: $hash_name") }
+    wc_hmac_alg(alg, key, data)?
 }
 
 pub fn wc_hkdf_derive(hash_name: str, ikm: [u8], salt: [u8], info: [u8], out_len: u64) -> Vec<u8> fails { CryptoMathErr } {
+    let alg = HashAlgorithm.parse(hash_name) catch { _ => fail CryptoMathErr.NotSupported("Unsupported HKDF hash: $hash_name") }
     if out_len == 0 { return [] }
-    let hlen = wc_hash_len(hash_name)
-    if hlen == 0 { fail CryptoMathErr.NotSupported("Unsupported HKDF hash: $hash_name") }
+    let hlen = alg.byte_len()
     if out_len > 255 * hlen { fail CryptoMathErr.OperationFailed("HKDF derived length exceeds maximum") }
-    match hash_name {
-        "SHA-256" => return std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
-        "SHA-384" => return std.crypto.hkdf_sha384_expand(std.crypto.hkdf_sha384_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
-        "SHA-512" => return std.crypto.hkdf_sha512_expand(std.crypto.hkdf_sha512_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
-        _ => {}
+    match alg {
+        .Sha256 => return std.crypto.hkdf_sha256_expand(std.crypto.hkdf_sha256_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
+        .Sha384 => return std.crypto.hkdf_sha384_expand(std.crypto.hkdf_sha384_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
+        .Sha512 => return std.crypto.hkdf_sha512_expand(std.crypto.hkdf_sha512_extract(salt, ikm), info, out_len) catch { _ => fail CryptoMathErr.OperationFailed("HKDF expand failed") }
+        .Sha1 => {}
+        _ => fail CryptoMathErr.NotSupported("Unsupported HKDF hash: $hash_name"),
     }
     let prk = wc_hmac("SHA-1", if salt.len == 0 { Vec.filled(hlen, 0u8) } else { wc_slice_vec(salt, 0, salt.len) }, ikm)?
     let okm: Vec<u8> = Vec.with_capacity(out_len); let prev: Vec<u8> = []
@@ -119,11 +137,12 @@ pub fn wc_hkdf_derive(hash_name: str, ikm: [u8], salt: [u8], info: [u8], out_len
 pub fn wc_pbkdf2_derive(hash_name: str, password: [u8], salt: [u8], iterations: u32, out_len: u64) -> Vec<u8> fails { CryptoMathErr } {
     if iterations == 0 { fail CryptoMathErr.OperationFailed("PBKDF2 iterations must be > 0") }
     if out_len == 0 { return [] }
-    match hash_name {
-        "SHA-1" => std.crypto.pbkdf2_hmac_sha1(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
-        "SHA-256" => std.crypto.pbkdf2_hmac_sha256(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
-        "SHA-512" => std.crypto.pbkdf2_hmac_sha512(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
-        "SHA-384" => {
+    let alg = HashAlgorithm.parse(hash_name) catch { _ => fail CryptoMathErr.NotSupported("Unsupported PBKDF2 hash: $hash_name") }
+    match alg {
+        .Sha1 => std.crypto.pbkdf2_hmac_sha1(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
+        .Sha256 => std.crypto.pbkdf2_hmac_sha256(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
+        .Sha512 => std.crypto.pbkdf2_hmac_sha512(password, salt, iterations, out_len) catch { _ => fail CryptoMathErr.OperationFailed("PBKDF2 failed") }
+        .Sha384 => {
             let out: Vec<u8> = Vec.with_capacity(out_len); let base_mac = std.crypto.HmacSha384.new(password); let ctr_b: [u8; 4] = [0u8; 4]
             for bidx in 1..=((out_len + 47) / 48) {
                 std.bytes.store_u32_be_slice(mut ctr_b, 0, bidx.to_u32())
@@ -541,31 +560,36 @@ priv fn ec_make_curve(name: str, coord_bytes: u64, bit_len: u64, a_is_zero: bool
     EcCurve { name: name.clone(), coord_bytes, bit_len, a_is_zero, p: bi_from_hex(hex[0]), b: bi_from_hex(hex[1]), gx: bi_from_hex(hex[2]), gy: bi_from_hex(hex[3]), n: bi_from_hex(hex[4]) }
 }
 
-pub fn ec_get_curve(name: str) -> EcCurve fails { CryptoMathErr } {
-    match name {
-        "P-256" => ec_make_curve("P-256", 32, 256, false, [
+pub fn ec_get_curve_by_id(id: EcCurveId) -> EcCurve {
+    match id {
+        .P256 => ec_make_curve("P-256", 32, 256, false, [
             "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
             "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
             "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
             "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
             "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
         ])
-        "P-384" => ec_make_curve("P-384", 48, 384, false, [
+        .P384 => ec_make_curve("P-384", 48, 384, false, [
             "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
             "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
             "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
             "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
             "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
         ])
-        "P-521" => ec_make_curve("P-521", 66, 521, false, [
+        .P521 => ec_make_curve("P-521", 66, 521, false, [
             "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
             "0051953eb9618e1c9a1f929a21a0b68540eea2da725b99b315f3b8b489918ef109e156193951ec7e937b1652c0bd3bb1bf073573df883d2c34f1ef451fd46b503f00",
             "00c6858e06b70404e9cd9e3ecb662395b4429c648139053fb521f828af606b4d3dbaa14b5e77efe75928fe1dc127a2ffa8de3348b3c1856a429bf97e7e31c2e5bd66",
             "011839296a789a3bc0045c8a5fb42c7d1bd998f54449579b446817afbd17273e662c97ee72995ef42640c550b9013fad0761353c7086a272c24088be94769fd16650",
             "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
         ])
-        _ => fail CryptoMathErr.NotSupported("Unsupported curve: $name")
+        .Secp256k1 => ec_secp256k1_curve(),
     }
+}
+
+pub fn ec_get_curve(name: str) -> EcCurve fails { CryptoMathErr } {
+    let .Ok(id) = try EcCurveId.parse(name) else { fail CryptoMathErr.NotSupported("Unsupported curve: $name") }
+    ec_get_curve_by_id(id)
 }
 
 pub fn ec_secp256k1_curve() -> EcCurve {
@@ -958,16 +982,20 @@ pub fn der_integer_pos(raw_be: [u8]) -> Vec<u8> {
 }
 
 pub fn der_read_tlv_span(data: [u8], pos: u64) -> Option<(u8, u64, u64)> {
-    if pos + 2 > data.len { return .None }
-    let tag = data[pos]; let l0 = data[pos + 1]
-    let (vstart, vlen) = if (l0 & 0x80u8) == 0u8 { (pos + 2, l0.to_u64()) } else {
+    if pos >= data.len || data.len - pos < 2u64 { return .None }
+    let tag = data[pos]; let l0 = data[pos + 1u64]
+    let (vstart, vlen) = if (l0 & 0x80u8) == 0u8 { (pos + 2u64, l0.to_u64()) } else {
         let n = (l0 & 0x7Fu8).to_u64()
-        if n == 0 || n > 4 || pos + 2 + n > data.len || data[pos + 2] == 0u8 { return .None }
-        let len: u64 = 0; for i in 0..n { len = (len << 8u64) | data[pos + 2 + i].to_u64() }
-        if len < 128 { return .None }
-        (pos + 2 + n, len)
+        if n == 0u64 || n > 4u64 || n + 2u64 > data.len - pos || data[pos + 2u64] == 0u8 { return .None }
+        let len: u64 = 0u64
+        for i in 0u64..n { len = (len << 8u64) | data[pos + 2u64 + i].to_u64() }
+        if len < 128u64 { return .None }
+        (pos + 2u64 + n, len)
     }
-    if vstart + vlen > data.len { .None } else { .Some((tag, vstart, vstart + vlen)) }
+    if vlen > data.len - vstart { return .None }
+    let vend = vstart + vlen
+    if vend < vstart { return .None }
+    .Some((tag, vstart, vend))
 }
 
 priv struct DerElem { tag: u8, val: Vec<u8>, next_pos: u64 }
@@ -1044,11 +1072,16 @@ priv fn der_decode_spki_single(der: [u8], oid: [u8], allow_null: bool, exact_len
 priv fn der_pkcs8_single(oid: [u8], inner: [u8]) -> Vec<u8> { der_sequence([der_integer_pos([0u8]), der_sequence([der_oid(oid)]), der_octet_string(inner)]) }
 
 pub fn ec_curve_oid(curve: str) -> Vec<u8> fails { CryptoMathErr } {
-    match curve {
-        "P-256" => [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x03u8, 0x01u8, 0x07u8],
-        "P-384" => [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x22u8],
-        "P-521" => [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x23u8],
-        _ => fail CryptoMathErr.NotSupported("Unknown curve OID"),
+    let .Ok(id) = try EcCurveId.parse(curve) else { fail CryptoMathErr.NotSupported("Unknown curve OID") }
+    ec_curve_oid_by_id(id)
+}
+
+pub fn ec_curve_oid_by_id(id: EcCurveId) -> Vec<u8> {
+    match id {
+        .P256 => [0x2au8, 0x86u8, 0x48u8, 0xceu8, 0x3du8, 0x03u8, 0x01u8, 0x07u8],
+        .P384 => [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x22u8],
+        .P521 => [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x23u8],
+        .Secp256k1 => [0x2bu8, 0x81u8, 0x04u8, 0x00u8, 0x0au8],
     }
 }
 

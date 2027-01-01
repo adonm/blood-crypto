@@ -133,29 +133,47 @@ priv fn pqc_bit_unpack(b: [u8], off: u64, bits: u64) -> [i64; 256] {
 
 // --- Algorithm classification & OIDs ---
 
-pub fn pqc_is_ml_kem(alg: str) -> bool { alg == "ML-KEM-512" || alg == "ML-KEM-768" || alg == "ML-KEM-1024" }
-pub fn pqc_is_hybrid_kem(alg: str) -> bool { alg == "MLKEM768-P256" || alg == "MLKEM768-X25519" || alg == "MLKEM1024-P384" }
-pub fn pqc_is_kem(alg: str) -> bool { pqc_is_ml_kem(alg) || pqc_is_hybrid_kem(alg) }
-pub fn pqc_is_ml_dsa(alg: str) -> bool { alg == "ML-DSA-44" || alg == "ML-DSA-65" || alg == "ML-DSA-87" }
+priv fn pqc_alg_or_none(alg: str) -> Option<PqcAlgorithm> {
+    let .Ok(a) = try PqcAlgorithm.parse(alg) else { return .None }
+    .Some(a)
+}
+
+pub fn pqc_is_ml_kem(alg: str) -> bool {
+    let .Some(a) = pqc_alg_or_none(alg) else { return false }
+    a.is_ml_kem()
+}
+pub fn pqc_is_hybrid_kem(alg: str) -> bool {
+    let .Some(a) = pqc_alg_or_none(alg) else { return false }
+    a.is_hybrid_kem()
+}
+pub fn pqc_is_kem(alg: str) -> bool {
+    let .Some(a) = pqc_alg_or_none(alg) else { return false }
+    a.is_kem()
+}
+pub fn pqc_is_ml_dsa(alg: str) -> bool {
+    let .Some(a) = pqc_alg_or_none(alg) else { return false }
+    a.is_ml_dsa()
+}
 
 priv fn pqc_oid_bytes(alg: str) -> [u8; 9] fails { CryptoMathErr } {
-    let (b7, b8) = match alg {
-        "ML-KEM-512" => (0x04u8, 0x01u8), "ML-KEM-768" => (0x04u8, 0x02u8), "ML-KEM-1024" => (0x04u8, 0x03u8),
-        "ML-DSA-44" => (0x03u8, 0x11u8), "ML-DSA-65" => (0x03u8, 0x12u8), "ML-DSA-87" => (0x03u8, 0x13u8),
+    let a = PqcAlgorithm.parse(alg) catch { _ => fail CryptoMathErr.NotSupported("Unsupported PQC OID for $alg") }
+    let (b7, b8) = match a {
+        .MlKem512 => (0x04u8, 0x01u8), .MlKem768 => (0x04u8, 0x02u8), .MlKem1024 => (0x04u8, 0x03u8),
+        .MlDsa44 => (0x03u8, 0x11u8), .MlDsa65 => (0x03u8, 0x12u8), .MlDsa87 => (0x03u8, 0x13u8),
         _ => fail CryptoMathErr.NotSupported("Unsupported PQC OID for $alg"),
     }
     [0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, b7, b8]
 }
 
 pub fn pqc_pub_byte_len(alg: str) -> u64 {
-    match alg {
-        "ML-KEM-512" => 800, "ML-KEM-768" => 1184, "ML-KEM-1024" => 1568,
-        "MLKEM768-P256" => 1249, "MLKEM768-X25519" => 1216, "MLKEM1024-P384" => 1665,
-        "ML-DSA-44" => 1312, "ML-DSA-65" => 1952, "ML-DSA-87" => 2592, _ => 0,
-    }
+    let .Some(a) = pqc_alg_or_none(alg) else { return 0u64 }
+    a.pub_byte_len()
 }
 
-pub fn pqc_seed_byte_len(alg: str) -> u64 { if pqc_is_ml_kem(alg) { 64 } else { 32 } }
+pub fn pqc_seed_byte_len(alg: str) -> u64 {
+    let .Some(a) = pqc_alg_or_none(alg) else { return 32u64 }
+    a.seed_byte_len()
+}
 
 pub fn der_encode_pqc_spki(alg: str, pub_bytes: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_spki_single(pqc_oid_bytes(alg)?, pub_bytes) }
 pub fn der_decode_pqc_spki(alg: str, der: [u8]) -> Vec<u8> fails { CryptoMathErr } { der_decode_spki_single(der, pqc_oid_bytes(alg)?, false, .Some(pqc_pub_byte_len(alg)))? }

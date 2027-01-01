@@ -179,3 +179,130 @@ test "AES-CBC/CTR/KW/GCM-fallback, KMAC/KT, Ed448/X448, RSA, Hybrid-KEM, and DER
     let .Ok((hct, hss1)) = try wc_hybrid_kem_encapsulate(mut rng, "MLKEM768-X25519", hek) else { assert(false); return }
     assert((try wc_hybrid_kem_decapsulate("MLKEM768-X25519", hseed, hct)).ok() == .Some(hss1))
 }
+
+
+test "typed algorithm enums, DER cursor, JWK, PQC keys, CSPRNG and token validation" {
+    assert HashAlgorithm.parse("SHA-256")? is .Sha256
+    assert HashAlgorithm.parse("SHA3-512")?.name() == "SHA3-512"
+    let .Err(herr) = try HashAlgorithm.parse("MD5") else { assert false; return }
+    assert herr is .InvalidHash
+    assert EcCurveId.parse("prime256v1")?.coord_len() == 32u64
+    assert (try EcCurveId.parse("P-999")) is .Err(_)
+    assert Algorithm.parse("RSASSA_PSS_SHA_384")?.hash() is .Some(.Sha384)
+    assert Algorithm.parse("ECC_NIST_P521")?.curve() is .Some(.P521)
+    assert Algorithm.parse("RSA_3072")?.rsa_bits() == .Some(3072u64)
+    assert (try Algorithm.parse("unknown")) is .Err(_)
+    assert PqcAlgorithm.parse("ML-KEM-768")?.pub_byte_len() == 1184u64
+    assert PqcAlgorithm.parse("MLKEM768-X25519")?.is_hybrid_kem()
+    assert (try PqcAlgorithm.parse("ML-KEM-1")) is .Err(_)
+    for h in [HashAlgorithm.Sha1, .Sha256, .Sha384, .Sha512, .Sha3_256, .Sha3_384, .Sha3_512] {
+        let parsed = HashAlgorithm.parse(h.name())?
+        assert parsed == h
+    }
+
+    let raw = b"\x30\x0b\x02\x01\x01\x02\x01\x02\x04\x03abc\x00"
+    let cur = DerCursor.from_bytes(raw)
+    let .Some(el) = cur.try_read_element() else { assert false; return }
+    assert el.tag() == 0x30u8 && el.len() > 0u64
+    let trunc_cur = DerCursor.from_bytes([0x30u8, 0x82u8, 0xFFu8])
+    let .Err(der_err) = try trunc_cur.read_element() else { assert false; return }
+    assert der_err is .Truncated || der_err is .InvalidEncoding
+    let tag_cur = DerCursor.from_bytes(raw)
+    let .Err(tag_err) = try tag_cur.read_tag(0x04u8) else { assert false; return }
+    assert tag_err is .UnexpectedTag
+    let trailer_cur = DerCursor.from_bytes(raw)
+    let .Err(trail_err) = try trailer_cur.expect_exact(0x30u8) else { assert false; return }
+    assert trail_err is .TrailingData
+
+    // EC JWK parse + private consistency checks.
+    let rng = test_seeded_rng(77u8)
+    let .Ok((priv_d, pub_raw)) = try wc_ec_generate_keypair(mut rng, "P-256") else { assert false; return }
+    let x = wc_slice_vec(pub_raw, 1u64, 33u64)
+    let y = wc_slice_vec(pub_raw, 33u64, 65u64)
+    let ec_json = "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\""
+    ec_json.push(wc_b64url_encode(x))
+    ec_json.push("\",\"y\":\"")
+    ec_json.push(wc_b64url_encode(y))
+    ec_json.push("\",\"d\":\"")
+    ec_json.push(wc_b64url_encode(priv_d))
+    ec_json.push("\"}")
+    let ec_jwk = Jwk.parse_json(ec_json)?
+    assert ec_jwk.kty() is .Ec
+    assert ec_jwk.curve() is .Some(.P256)
+    assert ec_jwk.x() == x && ec_jwk.y() == y
+    assert ec_jwk.is_private()
+    let .Some(dv) = ec_jwk.d() else { assert false; return }
+    assert dv == priv_d
+    assert (try Jwk.parse_json("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\",\"y\":\"AA\"}")) is .Err(_)
+    assert (try Jwk.parse_json("{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"AA\"}")) is .Err(_)
+    assert (try Jwk.parse_json("not json")) is .Err(_)
+    assert (try Jwk.parse_json("{\"kty\":\"BAD\"}")) is .Err(_)
+    let ec_jwk_public_json = "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\""
+    ec_jwk_public_json.push(wc_b64url_encode(x))
+    ec_jwk_public_json.push("\",\"y\":\"")
+    ec_jwk_public_json.push(wc_b64url_encode(y))
+    ec_jwk_public_json.push("\"}")
+    let ec_pub_jwk = Jwk.parse_json(ec_jwk_public_json)?
+    assert !ec_pub_jwk.is_private()
+
+    // OKP JWK parse and private mismatch rejection.
+    let ed_seed = rng.random_vec(32)
+    let ed_pub = der_okp_derive_public("Ed25519", ed_seed)?
+    let okp_pub_vec = wc_slice_vec(ed_pub, 0u64, 32u64)
+    let okp_json = "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\""
+    okp_json.push(wc_b64url_encode(okp_pub_vec))
+    okp_json.push("\"}")
+    let okp_jwk = Jwk.parse_json(okp_json)?
+    assert okp_jwk.kty() is .Okp
+    assert okp_jwk.okp_algorithm() is .Some(.Ed25519)
+    assert (try Jwk.parse_json("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"AA\"}")) is .Err(_)
+
+    // RSA JWK parse.
+    let .Ok(rk) = try wc_rsa_generate_key(mut rng, 512, [0x01u8, 0x00u8, 0x01u8]) else { assert false; return }
+    let rsa_json = "{\"kty\":\"RSA\",\"n\":\""
+    rsa_json.push(wc_b64url_encode(rk.n))
+    rsa_json.push("\",\"e\":\"")
+    rsa_json.push(wc_b64url_encode(rk.e))
+    rsa_json.push("\"}")
+    let rsa_jwk = Jwk.parse_json(rsa_json)?
+    assert rsa_jwk.kty() is .Rsa
+    assert rsa_jwk.n() == rk.n && rsa_jwk.e() == rk.e
+
+    // PQC key newtypes and AKP JWK.
+    let seed64 = rng.random_vec(64)
+    let .Ok((ek, _dk)) = try mlkem_keygen_from_seed("ML-KEM-768", seed64) else { assert false; return }
+    let pqc_pub = PqcPublicKey.parse("ML-KEM-768", ek)?
+    assert pqc_pub.algorithm() is .MlKem768 && pqc_pub.len() == 1184u64
+    assert !pqc_pub.to_spki()?.is_empty()
+    let pqc_seed = PqcPrivateSeed.parse("ML-KEM-768", seed64)?
+    assert pqc_seed.bytes() == seed64
+    assert (try PqcPublicKey.parse("ML-KEM-768", wc_slice_vec(ek, 0u64, 10u64))) is .Err(_)
+    assert (try PqcPrivateSeed.parse("ML-KEM-768", wc_slice_vec(seed64, 0u64, 10u64))) is .Err(_)
+    let akp_json = "{\"kty\":\"AKP\",\"alg\":\"ML-KEM-768\",\"pub\":\""
+    akp_json.push(wc_b64url_encode(ek))
+    akp_json.push("\",\"priv\":\"")
+    akp_json.push(wc_b64url_encode(seed64))
+    akp_json.push("\"}")
+    let akp_jwk = Jwk.parse_json(akp_json)?
+    assert akp_jwk.kty() is .Akp
+    assert akp_jwk.pqc_algorithm() is .Some(.MlKem768)
+    assert akp_jwk.is_private()
+    assert (try Jwk.parse_json("{\"kty\":\"AKP\",\"alg\":\"ML-KEM-768\",\"pub\":\"AA\"}")) is .Err(_)
+
+    // CSPRNG seed and token entropy/length validation.
+    let zero_seed: [u8; 32] = [0u8; 32]
+    let same_seed: [u8; 32] = [0xAAu8; 32]
+    assert (try CryptoRng.from_seed(zero_seed)) is .Err(_)
+    assert (try CryptoRng.from_seed(same_seed)) is .Err(_)
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { key[i] = (i + 1u64).to_u8() }
+    let secure = CryptoRng.from_seed(key)?
+    let tok = Token.generate(mut secure, 32u64)?
+    assert tok.len() == 32u64
+    let tok2 = Token.parse_base64url(tok.to_base64url())?
+    assert tok2.bytes() == tok.bytes()
+    assert (try Token.from_bytes([0u8; 16])) is .Err(_)
+    assert (try Token.from_bytes([1u8, 2u8, 3u8])) is .Err(_)
+    assert (try Token.generate(mut secure, 4u64)) is .Err(_)
+    assert (try Token.generate(mut secure, 8192u64)) is .Err(_)
+}
