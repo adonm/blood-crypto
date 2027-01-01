@@ -1,0 +1,30 @@
+# Bandage configuration for blood-crypto (asym, tls_ca, web_crypto, x509).
+public_packages = ["asym", "tls_ca", "web_crypto", "x509"]
+
+[rules]
+unused-variant = "error"
+unbuilt-variant = "error"
+unused-field = "error"
+duplicate-function = "error"
+stale-suppression = "error"
+missing-suppression-reason = "error"
+new-access = "warn"
+untested-change = "warn"
+
+# Pure crypto layering: web_crypto is the leaf; asym wraps it; x509 builds on
+# asym + web_crypto; tls_ca is the only package allowed to depend on tls.
+[[boundary]]
+from = "web_crypto"
+allow = ["std"]
+
+[[boundary]]
+from = "asym"
+allow = ["std", "web_crypto"]
+
+[[boundary]]
+from = "x509"
+allow = ["std", "asym", "web_crypto"]
+
+[[boundary]]
+from = "tls_ca"
+allow = ["std", "tls", "x509"]
